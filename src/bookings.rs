@@ -31,6 +31,8 @@ const ROLE_TRAINER: &str = "trainer";
 const ROLE_LIMITED_MEMBER: &str = "limited-member";
 
 const COMMENT_MAX_LENGTH: usize = 1000;
+/// Ratings are 1 to 5 stars
+const RATING_RANGE: std::ops::RangeInclusive<i16> = 1..=5;
 
 pub fn routes() -> Vec<Route> {
     routes![
@@ -689,6 +691,11 @@ async fn update_booking(
     session_id: i64,
     booking_update: Json<BookingUpdate>
 ) -> Result<NoContent, ApiError> {
+    // Checked before anything is changed, so an invalid update changes nothing
+    if let Some(feedback) = &booking_update.feedback && !RATING_RANGE.contains(&feedback.rating) {
+        return Err(ApiError::new(Status::UnprocessableEntity,
+            format!("rating must be from {} to {}", RATING_RANGE.start(), RATING_RANGE.end())));
+    }
     if let Some(attended) = booking_update.attended {
         update_attendance(pool, &login, person_id, session_id, attended).await?;
         if !attended && let Some(person_id) = person_id {
@@ -1921,6 +1928,31 @@ mod tests {
             .await.unwrap();
         assert_eq!(3, row.get::<i16, usize>(0));
         assert_eq!("fun session!", row.get::<&str, usize>(1));
+    }
+
+    #[sqlx::test(fixtures("../schema.sql"))]
+    async fn rating_must_be_one_to_five(pool: PgPool) {
+        let trainer_id = create_person(&pool, "Test User", "trainer@example.org", "trainer", 0).await;
+        let member_id = create_person(&pool, "Test User", "member@example.org", "member", 0).await;
+        let session_id = create_session(&pool, &Utc::now().fixed_offset().add(TimeDelta::days(1)), trainer_id, "HIIT", "Oak Hill Park").await;
+        create_booking(&pool, member_id, session_id, None).await;
+        query("UPDATE booking SET attended = true").execute(&pool).await.unwrap();
+        let rate = |rating: i16| {
+            let pool = pool.clone();
+            async move {
+                crate::bookings::update_booking(State::from(&pool), create_login(member_id, "member", "member"), Some(member_id), session_id,
+                    Json(BookingUpdate{attended: None, feedback: Some(Feedback{ rating, comment: None })})).await
+            }
+        };
+
+        for rating in [0, 6, -1, 32767] {
+            assert_eq!(Status::UnprocessableEntity, rate(rating).await.unwrap_err().0, "{rating}");
+        }
+        for rating in [1, 5] {
+            rate(rating).await.unwrap();
+            let stored: i16 = query_scalar("SELECT rating FROM booking").fetch_one(&pool).await.unwrap();
+            assert_eq!(rating, stored);
+        }
     }
 
     #[sqlx::test(fixtures("../schema.sql"))]
