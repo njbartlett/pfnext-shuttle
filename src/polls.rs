@@ -189,10 +189,14 @@ impl Vote {
      
     pub async fn create(pool: &PgPool, poll_id: i64, person_id: i64, value: &str) -> Result<Self, sqlx::Error> {
         let mut tx = pool.begin().await?;
-        query("SELECT id from poll WHERE id = $1 FOR NO KEY UPDATE")
+        // The lock also keeps the poll from closing until the vote is in
+        let open: bool = query_scalar("SELECT open from poll WHERE id = $1 FOR NO KEY UPDATE")
             .bind(poll_id)
             .fetch_one(&mut *tx)
             .await?;
+        if !open {
+            return Err(sqlx::Error::InvalidArgument(POLL_CLOSED.to_string()));
+        }
         let vote_id: Option<i64> = query_scalar(
                 "INSERT INTO vote (person_id, poll_id, value)
                     SELECT $1, $2, $3
@@ -362,8 +366,15 @@ async fn post_vote(
     Vote::create(pool, vote.poll_id, vote.person_id, &vote.value)
         .await
         .map(Json)
-        .map_err(to_internal_server_err)
+        .map_err(|e| match e {
+            // The poll is closed, or the person has used all their votes
+            sqlx::Error::InvalidArgument(msg) => ApiError::new(Status::Conflict, msg),
+            sqlx::Error::RowNotFound => ApiError::new(Status::NotFound, "poll not found".to_string()),
+            e => to_internal_server_err(e)
+        })
 }
+
+const POLL_CLOSED: &str = "poll is closed";
 
 #[delete("/votes/<vote_id>")]
 async fn delete_vote(
@@ -377,6 +388,13 @@ async fn delete_vote(
         .ok_or_else(|| ApiError::new(Status::NotFound, "vote not found".to_string()))?;
     if !login.is_admin() && login.uid != vote.person_id {
         return Err(ApiError::new(Status::Forbidden, "admin role required to delete other users' votes".to_string()));
+    }
+    let poll_open = Poll::get_by_id(pool, vote.poll_id)
+        .await
+        .map_err(to_internal_server_err)?
+        .is_some_and(|poll| poll.open);
+    if !poll_open {
+        return Err(ApiError::new(Status::Conflict, POLL_CLOSED.to_string()));
     }
 
     vote.delete(pool).await
@@ -557,6 +575,32 @@ mod tests {
     }
 
     #[sqlx::test(fixtures("../schema.sql", "fixtures/users.sql"))]
+    async fn test_votes_cannot_change_on_closed_poll(pool: PgPool) {
+        let poll = crate::polls::Poll::create(&pool, "What is your favorite colour?", 1, None, true).await.unwrap();
+        let member = find_user_login_by_name(&pool, "user1", "member").await;
+        let admin = find_user_login_by_name(&pool, "admin", "admin").await;
+        let vote = |login: crate::loginsession::LoginSession, value: &str| {
+            let pool = pool.clone();
+            let posted = PostedVote { person_id: member.uid, poll_id: poll.id, value: value.to_string() };
+            async move { crate::polls::post_vote(&State::from(&pool), login, Json(posted)).await }
+        };
+
+        let cast = vote(member.clone(), "Blue").await.unwrap().0;
+        // Over the limit of one vote
+        assert_eq!(Status::Conflict, vote(member.clone(), "Green").await.unwrap_err().0);
+
+        crate::polls::Poll::update(&pool, poll.id, &poll.question, 1, None, false).await.unwrap();
+        for login in [member.clone(), admin.clone()] {
+            let err = crate::polls::delete_vote(&State::from(&pool), login.clone(), cast.id).await.unwrap_err();
+            assert_eq!(ApiError::new(Status::Conflict, "poll is closed".to_string()), err);
+            let err = vote(login, "Green").await.unwrap_err();
+            assert_eq!(ApiError::new(Status::Conflict, "poll is closed".to_string()), err);
+        }
+        let votes = Vote::query(&pool, Some(poll.id), None).await.unwrap();
+        assert_eq!(vec!["Blue"], votes.iter().map(|v| v.value.as_str()).collect::<Vec<_>>());
+    }
+
+    #[sqlx::test(fixtures("../schema.sql", "fixtures/users.sql"))]
     async fn test_post_multiple_votes(pool: PgPool) {
         let poll = crate::polls::Poll::create(&pool, "What is your favorite colour?", 2, None, true).await.unwrap();
         let login = find_user_login_by_name(&pool, "user1", "member").await;
@@ -628,7 +672,7 @@ mod tests {
                 value: "Also yello".to_string()
             })
         ).await.expect_err("SHOULD NOT be able to post third vote when limit is 2");
-        assert_eq!(third_vote_err, ApiError::new(Status::InternalServerError, "vote limit exceeded".to_string()));
+        assert_eq!(third_vote_err, ApiError::new(Status::Conflict, "vote limit exceeded".to_string()));
         let votes_after_second_post = Vote::query(&pool, Some(poll.id), Some(login.uid)).await.expect("Query after posting vote should succeed");
         assert_eq!(votes_after_second_post.len(), 2);
     }
@@ -636,7 +680,8 @@ mod tests {
     #[sqlx::test(fixtures("../schema.sql", "fixtures/users.sql"))]
     async fn test_query_polls_open_and_closed(pool: PgPool) {
         let poll1 = crate::polls::Poll::create(&pool, "What is your favorite colour?", 1, None, true).await.unwrap();
-        let poll2 = crate::polls::Poll::create(&pool, "What's the air-speed velocity of an unladen swallow?", 1, None, false).await.unwrap();
+        // Created open so that it can be voted on, then closed below
+        let poll2 = crate::polls::Poll::create(&pool, "What's the air-speed velocity of an unladen swallow?", 1, None, true).await.unwrap();
 
         let user1 = find_person_id_by_name(&pool, "user1").await;
         let user2 = find_person_id_by_name(&pool, "user2").await;
@@ -646,6 +691,7 @@ mod tests {
 
         crate::polls::Vote::create(&pool, poll2.id, user1, "I don't know that!").await.unwrap();
         crate::polls::Vote::create(&pool, poll2.id, user2, "What do you mean, an African or European swallow?").await.unwrap();
+        crate::polls::Poll::update(&pool, poll2.id, &poll2.question, 1, None, false).await.unwrap();
 
         let login = find_user_login_by_name(&pool, "user1", "member").await;
 
