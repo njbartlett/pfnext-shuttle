@@ -140,8 +140,11 @@ from `schema.sql` and the SQL files in `src/fixtures/` before every run, and
 refuses to touch a database whose name does not end in `_test`. The fixture
 accounts (`admin@example.com`, `trainer@example.com`, `user1@example.com`,
 password `password`) are the ones the Rust tests use. Rocket's other required
-settings come from `.env`, or from test-only defaults in `e2e/env.ts` where
-there is no `.env` (CI). The browser runs as `Europe/London`, `en-GB`.
+settings come from `.env`, falling back to test-only defaults in `e2e/env.ts`.
+Those defaults do not include the S3 settings (`S3_BUCKET`, `AWS_REGION`),
+which Rocket needs in order to start, so in practice the run needs a `.env`
+or those variables in the environment. The browser runs as `Europe/London`,
+`en-GB`.
 
 Specs import `test` and `expect` from `e2e/fixtures.ts`, whose `page` aborts
 every request to a host other than localhost: the Instagram embed and the
@@ -181,8 +184,6 @@ Dockerfile's `web-builder` stage
 (`docker build --target web-builder --output type=local,dest=out .`, then
 `out/web/dist`).
 
-**Continuous integration** (`.github/workflows/ci.yml`) runs `cargo test` and
-the Vitest suites on every push, each with a Postgres service where needed,
-and the Playwright suite on pull requests, building `web/dist` and the Rocket
-binary once before Playwright starts the server. Traces of failed specs are
-uploaded as a workflow artifact.
+**There is no continuous integration.** The GitHub Actions workflow that ran
+these suites was removed (commit `3f3f343`), so run `npm test`,
+`npm run test:e2e` and `cargo test` yourself before pushing.

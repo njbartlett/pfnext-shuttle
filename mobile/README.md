@@ -1,14 +1,19 @@
 # Another Level — mobile app
 
+> **Experimental:** this app has not been released or deployed to any users.
+> The website is the only production client.
+
 Capacitor + Ionic Vue app for the pfnext booking system. It is a second client
 of the same Rocket backend, talking to the versioned API at `/api/v1` with a
-bearer token (see Phase 0: `POST /login` with `"client": "mobile"`).
+bearer token, obtained by logging in with `POST /api/v1/login` and
+`"client": "mobile"` in the body (`src/loginsession.rs` in the backend).
 
 ## Prerequisites
 
 - Node 20+
 - Android: Android Studio (for emulator/device builds)
-- iOS: Xcode and CocoaPods (`brew install cocoapods`), then `npx cap add ios`
+- iOS: Xcode and CocoaPods (`brew install cocoapods`); the Xcode project is
+  already committed under `ios/`
 
 ## Development
 
@@ -31,7 +36,7 @@ app talks to production (`https://anotherlevelfitness.uk/api/v1`).
 ```sh
 npm run sync              # type-check, vite build, copy into native projects
 npx cap open android      # opens Android Studio
-npx cap open ios          # opens Xcode (after `npx cap add ios`)
+npx cap open ios          # opens Xcode
 ```
 
 ## Troubleshooting
