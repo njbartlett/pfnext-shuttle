@@ -432,8 +432,28 @@ async fn get_user(
     Ok(Json(res))
 }
 
+/// A user as listed for a trainer: just enough to pick them, e.g. to book
+/// them onto a session or record their attendance
+#[derive(Serialize, Debug, PartialEq)]
+struct UserSummary {
+    id: i64,
+    name: String,
+    email: String
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(untagged)]
+enum UserListing {
+    Full(UserListingEntry),
+    Summary(UserSummary)
+}
+
 /// List users, optionally restricted by name and/or email (case-insensitive "contains"
 /// matches) and/or an exact role. All criteria are combined with AND.
+///
+/// Admins get full records. Trainers get every user, but only as summaries,
+/// not their contact, emergency or medical details. Anyone else gets only
+/// their own record.
 #[get("/users/list?<name>&<email>&<role>")]
 async fn list_users(
     pool: &State<PgPool>,
@@ -441,7 +461,27 @@ async fn list_users(
     name: Option<String>,
     email: Option<String>,
     role: Option<String>
-) -> Result<Json<Vec<UserListingEntry>>, ApiError> {
+) -> Result<Json<Vec<UserListing>>, ApiError> {
+    let summarize = !login.is_admin() && login.has_role("trainer");
+    let users = find_users(pool.inner(), &login, name, email, role).await?;
+    Ok(Json(users.into_iter()
+        .map(|u| if summarize {
+            UserListing::Summary(UserSummary { id: u.id, name: u.name, email: u.email })
+        } else {
+            UserListing::Full(u)
+        })
+        .collect()))
+}
+
+/// The full records of the users `login` may list (see `list_users`) that
+/// match the criteria
+async fn find_users(
+    pool: &PgPool,
+    login: &LoginSession,
+    name: Option<String>,
+    email: Option<String>,
+    role: Option<String>
+) -> Result<Vec<UserListingEntry>, ApiError> {
     // If the user is not admin or trainer, list only returns the user
     let user_id = if login.is_admin() || login.has_role("trainer") {
         None
@@ -449,14 +489,13 @@ async fn list_users(
         Some(login.uid)
     };
 
-    let mut users = query_users(pool.inner(), UserSearch { user_id, name, email }).await?;
+    let mut users = query_users(pool, UserSearch { user_id, name, email }).await?;
     if let Some(filter_role) = search_term(role) {
         users = users.into_iter()
             .filter(|u| u.roles.contains(&filter_role))
             .collect();
     }
-
-    Ok(Json(users))
+    Ok(users)
 }
 
 #[derive(Deserialize)]
@@ -647,7 +686,7 @@ mod tests {
     use rocket::State;
     use crate::apierror::ApiError;
     use sqlx::{query, query_as, Column, Executor, FromRow, PgPool, Row};
-    use crate::users::{get_user, list_users};
+    use crate::users::{find_users, get_user, list_users, UserListing};
     use crate::loginsession::{LoginSession, Roles};
 
     const DEFAULT_PASSWORD: &str = "password";
@@ -748,9 +787,39 @@ mod tests {
         create_person(&pool, "joe@example.com", None, "member", 0).await;
         create_person(&pool, "bob@example.com", None, "member", 0).await;
 
-        let result = list_users(State::from(&pool), create_login(-1, "admin", "admin"), None, None, None).await.unwrap();
+        let result = find_users(&pool, &create_login(-1, "admin", "admin"), None, None, None).await.unwrap();
 
         assert_eq!(2, result.len());
+    }
+
+    #[sqlx::test]
+    async fn list_users_trainer_gets_summaries(pool: PgPool) {
+        pool.execute(include_str!("../schema.sql")).await.unwrap();
+        let trainer = create_named_person(&pool, "Tina Trainer", "tina@example.com", "member,trainer").await;
+        let member = create_named_person(&pool, "Joe Bloggs", "joe@example.com", "member").await;
+        query("UPDATE person SET phone = '0123', emergency_name = 'Jane', emergency_phone = '0456', medical_info = 'asthma' WHERE id = $1")
+            .bind(member).execute(&pool).await.unwrap();
+
+        let as_json = |listing: Vec<UserListing>| rocket::serde::json::serde_json::to_value(listing).unwrap();
+
+        // Trainers get everyone, but only enough to pick them
+        let listing = list_users(State::from(&pool), create_login(trainer, "Tina Trainer", "member,trainer"), None, None, None).await.unwrap().0;
+        assert_eq!(rocket::serde::json::serde_json::json!([
+            { "id": member, "name": "Joe Bloggs", "email": "joe@example.com" },
+            { "id": trainer, "name": "Tina Trainer", "email": "tina@example.com" }
+        ]), as_json(listing));
+
+        // Admins, including admins who are also trainers, get full records
+        for roles in ["admin", "admin,trainer"] {
+            let listing = as_json(list_users(State::from(&pool), create_login(-1, "admin", roles), None, None, None).await.unwrap().0);
+            assert_eq!("asthma", listing[0]["medical_info"], "{roles}");
+            assert_eq!("0456", listing[0]["emergency_phone"], "{roles}");
+        }
+
+        // Members get only their own full record
+        let listing = as_json(list_users(State::from(&pool), create_login(member, "Joe Bloggs", "member"), None, None, None).await.unwrap().0);
+        assert_eq!(1, listing.as_array().unwrap().len());
+        assert_eq!("asthma", listing[0]["medical_info"]);
     }
 
     #[sqlx::test]
@@ -759,7 +828,7 @@ mod tests {
         let user1 = create_person(&pool, "joe@example.com", None, "member", 0).await;
         let user2 = create_person(&pool, "bob@example.com", None, "member", 0).await;
 
-        let result = list_users(State::from(&pool), create_login(user1, "user1§", "member"), None, None, None).await.unwrap();
+        let result = find_users(&pool, &create_login(user1, "user1§", "member"), None, None, None).await.unwrap();
         assert_eq!(1, result.len());
         assert_eq!("joe@example.com", result[0].email);
     }
@@ -771,7 +840,7 @@ mod tests {
         create_person(&pool, "bob@example.com", None, "member", 0).await;
 
         // A non-admin searching for someone else still only ever sees themselves (here: nobody)
-        let result = list_users(State::from(&pool), create_login(user1, "user1", "member"), None, Some("bob".to_string()), None).await.unwrap();
+        let result = find_users(&pool, &create_login(user1, "user1", "member"), None, Some("bob".to_string()), None).await.unwrap();
         assert_eq!(0, result.len());
     }
 
@@ -785,20 +854,20 @@ mod tests {
         let admin = create_login(-1, "admin", "admin");
 
         // Case-insensitive substring match, surrounding whitespace ignored
-        let result = list_users(State::from(&pool), admin.clone(), Some("  jo  ".to_string()), None, None).await.unwrap();
+        let result = find_users(&pool, &admin, Some("  jo  ".to_string()), None, None).await.unwrap();
         assert_eq!(vec!["Bob Jones", "Joe Bloggs"], result.iter().map(|u| u.name.as_str()).collect::<Vec<_>>());
 
-        let result = list_users(State::from(&pool), admin.clone(), Some("o'b".to_string()), None, None).await.unwrap();
+        let result = find_users(&pool, &admin, Some("o'b".to_string()), None, None).await.unwrap();
         assert_eq!(vec!["Mary O'Brien"], result.iter().map(|u| u.name.as_str()).collect::<Vec<_>>());
 
         // A blank name is the same as no filter
-        let result = list_users(State::from(&pool), admin.clone(), Some("   ".to_string()), None, None).await.unwrap();
+        let result = find_users(&pool, &admin, Some("   ".to_string()), None, None).await.unwrap();
         assert_eq!(3, result.len());
 
         // Pattern metacharacters are matched literally, not as wildcards
-        let result = list_users(State::from(&pool), admin.clone(), Some("%".to_string()), None, None).await.unwrap();
+        let result = find_users(&pool, &admin, Some("%".to_string()), None, None).await.unwrap();
         assert_eq!(0, result.len());
-        let result = list_users(State::from(&pool), admin.clone(), Some("_".to_string()), None, None).await.unwrap();
+        let result = find_users(&pool, &admin, Some("_".to_string()), None, None).await.unwrap();
         assert_eq!(0, result.len());
     }
 
@@ -810,13 +879,13 @@ mod tests {
 
         let admin = create_login(-1, "admin", "admin");
 
-        let result = list_users(State::from(&pool), admin.clone(), None, Some("EXAMPLE.ORG".to_string()), None).await.unwrap();
+        let result = find_users(&pool, &admin, None, Some("EXAMPLE.ORG".to_string()), None).await.unwrap();
         assert_eq!(vec!["bob@example.org"], result.iter().map(|u| u.email.as_str()).collect::<Vec<_>>());
 
-        let result = list_users(State::from(&pool), admin.clone(), None, Some("@example".to_string()), None).await.unwrap();
+        let result = find_users(&pool, &admin, None, Some("@example".to_string()), None).await.unwrap();
         assert_eq!(2, result.len());
 
-        let result = list_users(State::from(&pool), admin.clone(), None, Some("nobody".to_string()), None).await.unwrap();
+        let result = find_users(&pool, &admin, None, Some("nobody".to_string()), None).await.unwrap();
         assert_eq!(0, result.len());
     }
 
@@ -830,11 +899,11 @@ mod tests {
         let admin = create_login(-1, "admin", "admin");
 
         // Role is an exact match on one of the person's roles
-        let result = list_users(State::from(&pool), admin.clone(), None, None, Some("trainer".to_string())).await.unwrap();
+        let result = find_users(&pool, &admin, None, None, Some("trainer".to_string())).await.unwrap();
         assert_eq!(vec!["Joe Bloggs"], result.iter().map(|u| u.name.as_str()).collect::<Vec<_>>());
 
         // Blank role is ignored
-        let result = list_users(State::from(&pool), admin.clone(), None, None, Some("".to_string())).await.unwrap();
+        let result = find_users(&pool, &admin, None, None, Some("".to_string())).await.unwrap();
         assert_eq!(3, result.len());
     }
 
@@ -848,10 +917,10 @@ mod tests {
         let admin = create_login(-1, "admin", "admin");
 
         // All criteria must match
-        let result = list_users(State::from(&pool), admin.clone(), Some("joe".to_string()), Some("example.com".to_string()), Some("trainer".to_string())).await.unwrap();
+        let result = find_users(&pool, &admin, Some("joe".to_string()), Some("example.com".to_string()), Some("trainer".to_string())).await.unwrap();
         assert_eq!(vec!["Joe Bloggs"], result.iter().map(|u| u.name.as_str()).collect::<Vec<_>>());
 
-        let result = list_users(State::from(&pool), admin.clone(), Some("jones".to_string()), Some("jj".to_string()), None).await.unwrap();
+        let result = find_users(&pool, &admin, Some("jones".to_string()), Some("jj".to_string()), None).await.unwrap();
         assert_eq!(vec!["Joe Jones"], result.iter().map(|u| u.name.as_str()).collect::<Vec<_>>());
     }
 
@@ -994,7 +1063,7 @@ mod tests {
         create_person(&pool, "joe@example.com", DEFAULT_PASSWORD_HASH, "member", 0).await;
         create_person(&pool, "bob@example.com", None, "member", 0).await;
 
-        let result = list_users(State::from(&pool), create_login(-1, "admin", "admin"), None, None, None).await.unwrap();
+        let result = find_users(&pool, &create_login(-1, "admin", "admin"), None, None, None).await.unwrap();
 
         assert_eq!(2, result.len());
         assert_eq!(true, result.get(0).unwrap().pwd_defined);

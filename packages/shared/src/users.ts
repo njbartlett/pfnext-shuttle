@@ -24,7 +24,8 @@ export async function getUser(userId: number): Promise<UserRecord> {
   return apiRequest<UserRecord>(`/users/${userId}`)
 }
 
-// Admin only
+// Full records for admins. Trainers get every user, but only id, name and
+// email (a UserSummary); anyone else gets only their own record.
 export async function listUsers(filter: UserFilter = {}): Promise<UserRecord[]> {
   return apiRequest<UserRecord[]>('/users/list', { query: { ...filter } })
 }

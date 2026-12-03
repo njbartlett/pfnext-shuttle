@@ -129,23 +129,34 @@ impl PostFull {
                 JOIN person AS a ON p.author_id = a.id
                 JOIN person AS l ON p.last_editor_id = l.id
                 LEFT JOIN post_read AS r ON r.post_id = p.id AND r.person_id = $1";
-    async fn query_by_id(pool: &PgPool, reader_id: Option<i64>, id: i64) -> Result<Option<Self>, sqlx::Error> {
-        let mut query = Self::BASE_QUERY.to_string();
-        query.push_str(" WHERE p.id = $2");
-        query_as(&query)
-            .bind(reader_id)
-            .bind(id)
-            .fetch_optional(pool)
-            .await
+    /// With `published_only`, drafts and posts scheduled for the future are
+    /// not found
+    async fn query_by_id(pool: &PgPool, reader_id: Option<i64>, id: i64, published_only: bool) -> Result<Option<Self>, sqlx::Error> {
+        let query = Self::query_where("p.id = $2", published_only);
+        let mut q = query_as(&query).bind(reader_id).bind(id);
+        if published_only {
+            q = q.bind(Utc::now().fixed_offset());
+        }
+        q.fetch_optional(pool).await
     }
-    async fn query_by_title(pool: &PgPool, reader_id: Option<i64>, title: &str) -> Result<Option<Self>, sqlx::Error> {
-        let mut query = Self::BASE_QUERY.to_string();
-        query.push_str(" WHERE p.title = $2");
-        query_as(&query)
-            .bind(reader_id)
-            .bind(title)
-            .fetch_optional(pool)
-            .await
+    /// With `published_only`, drafts and posts scheduled for the future are
+    /// not found
+    async fn query_by_title(pool: &PgPool, reader_id: Option<i64>, title: &str, published_only: bool) -> Result<Option<Self>, sqlx::Error> {
+        let query = Self::query_where("p.title = $2", published_only);
+        let mut q = query_as(&query).bind(reader_id).bind(title);
+        if published_only {
+            q = q.bind(Utc::now().fixed_offset());
+        }
+        q.fetch_optional(pool).await
+    }
+    /// BASE_QUERY with `condition` on $2 and, if `published_only`, published
+    /// by the time bound to $3
+    fn query_where(condition: &str, published_only: bool) -> String {
+        let mut query = format!("{} WHERE {condition}", Self::BASE_QUERY);
+        if published_only {
+            query.push_str(" AND p.published_at <= $3");
+        }
+        query
     }
     /// The post whose page is `location` (`<url-encoded title>.html`, the
     /// last segment of /blog/posts/... links)
@@ -153,7 +164,8 @@ impl PostFull {
         let title_opt = location.strip_suffix(".html")
             .and_then(|s| urlencoding::decode(s).ok());
         match title_opt {
-            Some(title) => Ok(Self::query_by_title(pool, None, &title).await?),
+            // The page is public, so only published posts get their details shown
+            Some(title) => Ok(Self::query_by_title(pool, None, &title, true).await?),
             None => Ok(None)
         }
     }
@@ -243,6 +255,10 @@ fn require_editor(login: &LoginSession) -> Result<(), ApiError> {
     }
 }
 
+fn is_editor(login: &Option<LoginSession>) -> bool {
+    login.as_ref().is_some_and(|l| l.is_editor())
+}
+
 fn not_found() -> ApiError {
     ApiError::new(Status::NotFound, "not found".to_string())
 }
@@ -268,21 +284,25 @@ async fn list_posts(
     Ok(Json(posts))
 }
 
-/// Readable by anyone; for a logged-in reader `read_at` says whether they
-/// have read it before. Reading does not record a read: see `put_post_read`.
+/// Published posts are readable by anyone, drafts and scheduled posts only
+/// by editors. For a logged-in reader `read_at` says whether they have read
+/// it before. Reading does not record a read: see `put_post_read`.
 #[get("/posts/<id>")]
 async fn get_post(pool: &State<PgPool>, login: Option<LoginSession>, id: i64) -> Result<Json<PostFull>, ApiError> {
-    PostFull::query_by_id(pool, login.map(|l| l.uid), id).await
+    let published_only = !is_editor(&login);
+    PostFull::query_by_id(pool, login.map(|l| l.uid), id, published_only).await
         .map_err(to_internal_server_err)?
         .map(Json)
         .ok_or_else(not_found)
 }
 
 /// The post with exactly this title (the SPA's post page is addressed by
-/// title, as the legacy /blog/posts/<title>.html links were)
+/// title, as the legacy /blog/posts/<title>.html links were). Visible as
+/// for `get_post`.
 #[get("/posts/by-title/<title>")]
 async fn get_post_by_title(pool: &State<PgPool>, login: Option<LoginSession>, title: &str) -> Result<Json<PostFull>, ApiError> {
-    PostFull::query_by_title(pool, login.map(|l| l.uid), title).await
+    let published_only = !is_editor(&login);
+    PostFull::query_by_title(pool, login.map(|l| l.uid), title, published_only).await
         .map_err(to_internal_server_err)?
         .map(Json)
         .ok_or_else(not_found)
@@ -319,7 +339,7 @@ async fn put_post(
     update: Json<SavePost>
 ) -> Result<Json<PostFull>, ApiError> {
     require_editor(&login)?;
-    let mut post = PostFull::query_by_id(pool, Some(login.uid), id).await
+    let mut post = PostFull::query_by_id(pool, Some(login.uid), id, false).await
         .map_err(to_internal_server_err)?
         .ok_or_else(not_found)?;
 
@@ -350,7 +370,7 @@ async fn put_post_publication(
     update: Json<SavePublication>
 ) -> Result<Json<PostFull>, ApiError> {
     require_editor(&login)?;
-    let mut post = PostFull::query_by_id(pool, Some(login.uid), id).await
+    let mut post = PostFull::query_by_id(pool, Some(login.uid), id, false).await
         .map_err(to_internal_server_err)?
         .ok_or_else(not_found)?;
 
@@ -371,7 +391,7 @@ async fn delete_post(
     id: i64
 ) -> Result<NoContent, ApiError> {
     require_editor(&login)?;
-    let post = PostFull::query_by_id(pool, None, id).await
+    let post = PostFull::query_by_id(pool, None, id, false).await
         .map_err(to_internal_server_err)?
         .ok_or_else(not_found)?;
     post.delete(pool)
@@ -834,6 +854,33 @@ mod tests {
     }
 
     #[sqlx::test(fixtures("../schema.sql", "fixtures/users.sql"))]
+    async fn test_unpublished_posts_are_only_readable_by_editors(pool: PgPool) {
+        let admin = find_user_login_by_name(&pool, "admin", "admin").await;
+        let member = find_user_login_by_name(&pool, "user1", "member").await;
+        let scheduled_at = Some(Utc::now().fixed_offset() + chrono::Days::new(1));
+        let draft = PostFull::create(&pool, "Draft".to_string(), admin.uid, admin.name.clone(), admin.email.clone(), None, "<p>d</p>".to_string())
+            .await.unwrap().id;
+        let scheduled = PostFull::create(&pool, "Scheduled".to_string(), admin.uid, admin.name.clone(), admin.email.clone(), scheduled_at, "<p>s</p>".to_string())
+            .await.unwrap().id;
+
+        for (id, title) in [(draft, "Draft"), (scheduled, "Scheduled")] {
+            for reader in [None, Some(member.clone())] {
+                assert_eq!(Status::NotFound, get_post(State::from(&pool), reader.clone(), id).await.unwrap_err().0);
+                assert_eq!(Status::NotFound, get_post_by_title(State::from(&pool), reader, title).await.unwrap_err().0);
+            }
+            // The public page gets no Open Graph details either
+            assert!(PostFull::from_location(&pool, &format!("{title}.html")).await.unwrap().is_none());
+            // Editors can read it, e.g. to preview it
+            assert_eq!(title, get_post(State::from(&pool), Some(admin.clone()), id).await.unwrap().0.title);
+            assert_eq!(title, get_post_by_title(State::from(&pool), Some(admin.clone()), title).await.unwrap().0.title);
+        }
+
+        let published = create_published_post(&pool, "Published").await;
+        assert_eq!("Published", get_post(State::from(&pool), None, published).await.unwrap().0.title);
+        assert!(PostFull::from_location(&pool, "Published.html").await.unwrap().is_some());
+    }
+
+    #[sqlx::test(fixtures("../schema.sql", "fixtures/users.sql"))]
     async fn test_deleting_a_post_deletes_its_reads(pool: PgPool) {
         let id = create_published_post(&pool, "Post").await;
         let user1 = find_user_login_by_name(&pool, "user1", "member").await;
@@ -869,7 +916,7 @@ mod tests {
     }
 
     async fn post_titled(pool: &PgPool, title: &str) -> Option<PostFull> {
-        PostFull::query_by_title(pool, None, title).await.unwrap()
+        PostFull::query_by_title(pool, None, title, false).await.unwrap()
     }
 
     #[sqlx::test(fixtures("../schema.sql", "fixtures/users.sql"))]
