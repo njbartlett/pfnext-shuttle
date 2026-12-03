@@ -13,6 +13,7 @@ use sqlx::postgres::PgRow;
 use sqlx::{query, query_as, raw_sql, Error, FromRow, PgPool, Postgres, QueryBuilder, Row};
 use urlencoding::encode;
 
+use crate::common::{to_internal_server_err, ClientIp};
 use crate::config::{AppEnv, Config};
 use crate::loginsession::LoginSession;
 use crate::notifications::{send_admin_email, send_email, send_email_async};
@@ -32,7 +33,13 @@ const PASSWORD_GENERATOR: PasswordGenerator = PasswordGenerator {
 };
 const MAX_TEMP_PASSWORD_ATTEMPTS: i16 = 5;
 const INVALID_LOGIN_MESSAGE: &str = "incorrect username or password";
-const TEMP_PASSWORD_MINIMUM_RESEND_WAIT: Duration = Duration::minutes(-2);
+const NO_RESET_REQUESTED_MESSAGE: &str = "Password reset has not been requested, or it has expired. Please request a new one.";
+const TEMP_PASSWORD_MINIMUM_RESEND_WAIT: Duration = Duration::minutes(2);
+/// Registration and password reset emails for any one address, per day
+const MAX_ACCOUNT_EMAILS_PER_ADDRESS: i64 = 5;
+/// Registration and password reset requests from any one client, per hour
+const MAX_ACCOUNT_EMAILS_PER_CLIENT: i64 = 10;
+const TOO_MANY_EMAILS_MESSAGE: &str = "Too many emails have been requested. Please wait a few minutes and try again.";
 const TEMP_PASSWORD_EXPIRY: Duration = Duration::minutes(10);
 
 pub fn routes() -> Vec<Route> {
@@ -148,29 +155,25 @@ struct PasswordResetRequest {
     email: String
 }
 
+/// Emails a temporary password to the account with this address. The
+/// response is the same whether or not there is one, so that it does not
+/// reveal who has an account.
 #[post("/request_pwd_reset", data="<reset_request>")]
 async fn request_pwd_reset(
     state: &State<PgPool>,
     config: &State<Config>,
     app_env: &State<AppEnv>,
+    client_ip: ClientIp,
     reset_request: Json<PasswordResetRequest>
 ) -> Result<Accepted<String>, ApiError> {
-    let user_record = UserLoginRecord::load_by_email(state.inner(), &reset_request.email)
-        .await.map_err(|e| ApiError::new(Status::InternalServerError, e.to_string()))?
-        .ok_or(ApiError::new(Status::BadRequest, format!("user does not exist: {}", reset_request.email)))?;
+    limit_account_emails(state.inner(), &reset_request.email, client_ip).await?;
+    let response = Accepted(format!("If there is an account for {}, a password reset email has been sent to it. Please check your spam folder if it does not arrive!", &reset_request.email));
 
-    // Fail if we have sent an email to this address within the last 2 mins
-    let latest_previous_sent_time = Utc::now().add(TEMP_PASSWORD_MINIMUM_RESEND_WAIT);
-    let latest_previous_sent_count: i64 = query("SELECT count(*) FROM temp_password WHERE person_id = $1 AND sent > $2")
-        .bind(&user_record.id)
-        .bind(latest_previous_sent_time)
-        .fetch_one(state.inner())
-        .await
-        .and_then(|r| r.try_get(0))
-        .map_err(|e| ApiError::new(Status::InternalServerError, e.to_string()))?;
-    if latest_previous_sent_count > 0 {
-        return Err(ApiError::new(Status::BadRequest, format!("Cannot send another reset email within {} minutes.", TEMP_PASSWORD_MINIMUM_RESEND_WAIT.num_minutes().abs())));
-    }
+    let Some(user_record) = UserLoginRecord::load_by_email(state.inner(), &reset_request.email)
+        .await.map_err(|e| ApiError::new(Status::InternalServerError, e.to_string()))? else {
+        info!("Password reset requested for an address with no account");
+        return Ok(response);
+    };
 
     // Create temp password and send
     let temp_password = create_temp_password(state.inner(), user_record.id).await?;
@@ -179,21 +182,72 @@ async fn request_pwd_reset(
     send_email(config, app_env, &user_record.name, &user_record.email, &format!("Password Reset for {}", &config.inner().branding), &text)
         .map_err(|e| ApiError::new(Status::InternalServerError, e.to_string()))?;
 
-    Ok(Accepted(format!("Password reset email sent to {}. Please check your spam folder if not received!", &user_record.email)))
+    Ok(response)
 }
 
+/// Refuses a registration or password reset request (429) if it would send
+/// too many emails to `email`, or for this client; otherwise records it.
+/// Requests are counted whether or not the address has an account, so the
+/// refusal does not reveal that either.
+async fn limit_account_emails(pool: &PgPool, email: &str, client_ip: ClientIp) -> Result<(), ApiError> {
+    let now = Utc::now();
+    let client_ip = client_ip.0.map(|ip| ip.to_string());
+    let mut tx = pool.begin().await.map_err(to_internal_server_err)?;
+    // One request at a time per address, so concurrent ones cannot all pass
+    query("SELECT pg_advisory_xact_lock(hashtext('account_email_request:' || LOWER($1)))")
+        .bind(email)
+        .execute(&mut *tx).await.map_err(to_internal_server_err)?;
+    query("DELETE FROM account_email_request WHERE requested < $1")
+        .bind(now - Duration::days(1))
+        .execute(&mut *tx).await.map_err(to_internal_server_err)?;
+
+    let (for_address, recent_for_address, for_client): (i64, i64, i64) = query_as("SELECT
+            (SELECT count(*) FROM account_email_request WHERE email = LOWER($1)),
+            (SELECT count(*) FROM account_email_request WHERE email = LOWER($1) AND requested > $2),
+            (SELECT count(*) FROM account_email_request WHERE client_ip = $3 AND requested > $4)")
+        .bind(email)
+        .bind(now - TEMP_PASSWORD_MINIMUM_RESEND_WAIT)
+        .bind(&client_ip)
+        .bind(now - Duration::hours(1))
+        .fetch_one(&mut *tx).await.map_err(to_internal_server_err)?;
+    if for_address >= MAX_ACCOUNT_EMAILS_PER_ADDRESS || recent_for_address > 0 || for_client >= MAX_ACCOUNT_EMAILS_PER_CLIENT {
+        info!("Refused account email request: {for_address} for the address today, {recent_for_address} in the last {} minutes, {for_client} from client {client_ip:?} in the last hour",
+            TEMP_PASSWORD_MINIMUM_RESEND_WAIT.num_minutes());
+        return Err(ApiError::new(Status::TooManyRequests, TOO_MANY_EMAILS_MESSAGE.to_string()));
+    }
+
+    query("INSERT INTO account_email_request (email, client_ip, requested) VALUES (LOWER($1), $2, $3)")
+        .bind(email)
+        .bind(&client_ip)
+        .bind(now)
+        .execute(&mut *tx).await.map_err(to_internal_server_err)?;
+    tx.commit().await.map_err(to_internal_server_err)
+}
+
+/// Creates an account and emails it a temporary password. If the address
+/// already has an account, its owner is emailed to say so instead; the
+/// response is the same either way, so that it does not reveal who has an
+/// account.
 #[post("/register_user", data="<new_user>")]
 async fn register_user(
     state: &State<PgPool>,
     config: &State<Config>,
     app_env: &State<AppEnv>,
+    client_ip: ClientIp,
     new_user: Json<NewUserRequest>
 ) -> Result<Accepted<String>, ApiError> {
-    // Error if already existing record for the specified email
+    limit_account_emails(state.inner(), &new_user.email, client_ip).await?;
+    let response = Accepted(format!("New user instructions email sent to {}. Please check your spam folder if not received!", &new_user.email));
+
     let existing_user_record = UserLoginRecord::load_by_email(state.inner(), &new_user.email)
         .await.map_err(|e| ApiError::new(Status::InternalServerError, e.to_string()))?;
-    if let Some(_existing) = existing_user_record {
-        return Err(ApiError::new(Status::Conflict, "User already exists with this email address".to_string()));
+    if let Some(existing) = existing_user_record {
+        info!("Registration requested for the existing account of user id {}", existing.id);
+        let text = format!(include_str!("existing_account_email.txt"), &config.branding, config.login_url(), config.password_reset_url());
+        send_email_async(config, app_env, &existing.name, &existing.email, &format!("Your Account with {}", &config.branding), &text)
+            .await
+            .map_err(|e| ApiError::new(Status::InternalServerError, e.to_string()))?;
+        return Ok(response);
     }
 
     // Create user record with null password (must use password reset)
@@ -229,7 +283,7 @@ async fn register_user(
     send_admin_email(config, app_env, &format!("New User Registration for {}", &config.branding), &text)
         .map_err(|e| ApiError::new(Status::InternalServerError, e.to_string()))?;
 
-    Ok(Accepted(format!("New user instructions email sent to {}. Please check your spam folder if not received!", &new_user.email)))
+    Ok(response)
 }
 
 async fn create_temp_password(pool: &PgPool, user_id: i64) -> Result<String, ApiError> {
@@ -290,10 +344,11 @@ async fn reset_pwd(
 ) -> Result<Accepted<String>, ApiError> {
     verify_suitable_password(&user_pwd_reset.new_password, &user_pwd_reset.temp_password)?;
 
-    // Get the user => error if not found
+    // Get the user; an unknown address gets the same answer as one with no
+    // reset requested, so that it does not reveal who has an account
     let user_record = UserLoginRecord::load_by_email(state.inner(), &user_pwd_reset.email)
         .await.map_err(|e| ApiError::new(Status::InternalServerError, e.to_string()))?
-        .ok_or(ApiError::new(Status::BadRequest, format!("User does not exist with email address {}", &user_pwd_reset.email)))?;
+        .ok_or_else(|| ApiError::new(Status::Forbidden, NO_RESET_REQUESTED_MESSAGE.to_string()))?;
 
     // Get the temporary password record, counting this guess against it in the same
     // statement so that concurrent guesses cannot exceed the limit
@@ -305,7 +360,7 @@ async fn reset_pwd(
         .fetch_optional(state.inner())
         .await
         .map_err(|e| ApiError::new(Status::InternalServerError, e.to_string()))?
-        .ok_or_else(|| ApiError::new(Status::Forbidden, "Password reset has not been requested, or it has expired. Please request a new one.".to_string()))?;
+        .ok_or_else(|| ApiError::new(Status::Forbidden, NO_RESET_REQUESTED_MESSAGE.to_string()))?;
     if temp_pwd_record.expiry.lt(&Utc::now()) {
         return Err(ApiError::new(Status::Forbidden, "Password reset has expired.".to_string()))
     }
@@ -1089,12 +1144,116 @@ mod tests {
 
         let request: crate::users::PasswordResetRequest = from_str(
             r#"{"email": "joe@example.com", "reset_url": "https://evil.example/reset"}"#).unwrap();
-        crate::users::request_pwd_reset(State::from(&pool), State::from(&config), State::from(&AppEnv::default()), Json(request)).await.unwrap();
+        crate::users::request_pwd_reset(State::from(&pool), State::from(&config), State::from(&AppEnv::default()), crate::common::ClientIp(None), Json(request)).await.unwrap();
 
         let sent = crate::notifications::get_sent_messages();
         let body = &sent.last().expect("reset email should be sent").2;
         assert!(body.contains(&format!("{}?email=joe%40example.com&temp_pwd=", config.password_reset_url())), "{body}");
         assert!(!body.contains("evil.example"), "{body}");
+    }
+
+    fn client(ip: &str) -> crate::common::ClientIp {
+        crate::common::ClientIp(Some(ip.parse().unwrap()))
+    }
+
+    /// The response message to a password reset request
+    async fn request_reset(pool: &PgPool, email: &str, ip: &str) -> Result<String, ApiError> {
+        use rocket::serde::json::Json;
+        use crate::config::{AppEnv, Config};
+        let request = crate::users::PasswordResetRequest { email: email.to_string() };
+        crate::users::request_pwd_reset(State::from(pool), State::from(&Config::load().unwrap()), State::from(&AppEnv::default()), client(ip), Json(request))
+            .await
+            .map(|accepted| accepted.0)
+    }
+
+    /// The response message to a registration
+    async fn register(pool: &PgPool, email: &str, ip: &str) -> Result<String, ApiError> {
+        use rocket::serde::json::Json;
+        use crate::config::{AppEnv, Config};
+        let request = crate::users::NewUserRequest {
+            name: "New User".to_string(), email: email.to_string(),
+            phone: None, emergency_name: None, emergency_phone: None, medical_info: None
+        };
+        crate::users::register_user(State::from(pool), State::from(&Config::load().unwrap()), State::from(&AppEnv::default()), client(ip), Json(request))
+            .await
+            .map(|accepted| accepted.0)
+    }
+
+    /// (recipient, subject) of the emails sent so far
+    fn sent_emails() -> Vec<(String, String)> {
+        crate::notifications::get_sent_messages().into_iter().map(|(to, subject, _)| (to, subject)).collect()
+    }
+
+    #[sqlx::test]
+    async fn account_emails_do_not_reveal_who_is_registered(pool: PgPool) {
+        pool.execute(include_str!("../schema.sql")).await.unwrap();
+        create_person(&pool, "joe@example.com", DEFAULT_PASSWORD_HASH, "member", 0).await;
+        create_person(&pool, "bob@example.com", DEFAULT_PASSWORD_HASH, "member", 0).await;
+        let without = |message: String, email: &str| message.replace(email, "<email>");
+
+        // Password reset: the same answer, but only an account gets an email
+        let registered = request_reset(&pool, "joe@example.com", "203.0.113.1").await.unwrap();
+        let unregistered = request_reset(&pool, "nobody@example.com", "203.0.113.1").await.unwrap();
+        assert_eq!(without(registered, "joe@example.com"), without(unregistered, "nobody@example.com"));
+        assert_eq!(vec!["joe@example.com"], sent_emails().iter().map(|(to, _)| to.as_str()).collect::<Vec<_>>());
+
+        // Registration: an existing account's owner is told so, and nothing is created
+        let existing = register(&pool, "bob@example.com", "203.0.113.1").await.unwrap();
+        let new = register(&pool, "new@example.com", "203.0.113.1").await.unwrap();
+        assert_eq!(without(existing, "bob@example.com"), without(new, "new@example.com"));
+        let emails = sent_emails();
+        assert_eq!("bob@example.com", emails[1].0);
+        assert!(emails[1].1.starts_with("Your Account with"), "{emails:?}");
+        assert!(crate::notifications::get_sent_messages()[1].2.contains("You already have an account"));
+        assert_eq!("new@example.com", emails[2].0);
+        let people: i64 = query("SELECT count(*) FROM person").fetch_one(&pool).await.unwrap().get(0);
+        assert_eq!(3, people);
+
+        // Resetting with an unknown address is refused like one with no reset requested
+        let unknown = reset_pwd(&pool, "nobody@example.com", "ABCDEFGH").await.unwrap_err();
+        let not_requested = reset_pwd(&pool, "bob@example.com", "ABCDEFGH").await.unwrap_err();
+        assert_eq!(not_requested, unknown);
+        assert_eq!(Status::Forbidden, unknown.0);
+    }
+
+    #[sqlx::test]
+    async fn account_emails_are_limited(pool: PgPool) {
+        pool.execute(include_str!("../schema.sql")).await.unwrap();
+        create_person(&pool, "joe@example.com", DEFAULT_PASSWORD_HASH, "member", 0).await;
+        let too_many = Status::TooManyRequests;
+        let requested_ago = |email: &'static str, hours: i64, count: usize| {
+            let pool = pool.clone();
+            async move {
+                for _ in 0..count {
+                    query("INSERT INTO account_email_request (email, client_ip, requested) VALUES ($1, '198.51.100.1', now() - make_interval(hours => $2::int))")
+                        .bind(email).bind(hours).execute(&pool).await.unwrap();
+                }
+            }
+        };
+
+        // A second request for an address within two minutes, registered or not,
+        // and whatever the case of the address
+        for email in ["joe@example.com", "nobody@example.com"] {
+            request_reset(&pool, email, "203.0.113.1").await.unwrap();
+            assert_eq!(too_many, request_reset(&pool, &email.to_uppercase(), "203.0.113.2").await.unwrap_err().0, "{email}");
+            assert_eq!(too_many, register(&pool, email, "203.0.113.3").await.unwrap_err().0, "{email}");
+        }
+
+        // Five a day for an address; older requests no longer count
+        requested_ago("daily@example.com", 3, 5).await;
+        assert_eq!(too_many, request_reset(&pool, "daily@example.com", "203.0.113.4").await.unwrap_err().0);
+        requested_ago("yesterday@example.com", 25, 5).await;
+        request_reset(&pool, "yesterday@example.com", "203.0.113.4").await.unwrap();
+
+        // Ten an hour from a client
+        for i in 0..10 {
+            request_reset(&pool, &format!("user{i}@example.com"), "203.0.113.5").await.unwrap();
+        }
+        assert_eq!(too_many, request_reset(&pool, "user10@example.com", "203.0.113.5").await.unwrap_err().0);
+        request_reset(&pool, "user10@example.com", "203.0.113.6").await.unwrap();
+
+        // Only joe's reset was sent
+        assert_eq!(vec!["joe@example.com"], sent_emails().iter().map(|(to, _)| to.as_str()).collect::<Vec<_>>());
     }
 
     async fn reset_pwd(pool: &PgPool, email: &str, temp_password: &str) -> Result<(), ApiError> {

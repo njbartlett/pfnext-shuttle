@@ -1,0 +1,12 @@
+Someone, hopefully you, tried to register a new account for {} with this email address.
+You already have an account, so no new one has been created.
+
+To log in, go to:
+
+{}
+
+If you have forgotten your password, use "Forgot password" on the login page, or go to:
+
+{}
+
+If you did not try to register, you can safely ignore this email.

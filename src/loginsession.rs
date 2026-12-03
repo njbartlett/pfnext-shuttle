@@ -9,6 +9,15 @@ use crate::mock_chrono::Utc;
 use chrono::Utc;
 
 use password_auth::verify_password;
+
+lazy_static::lazy_static! {
+    /// The hash of a random password, checked when the email is unknown
+    static ref DUMMY_PASSWORD_HASH: String = password_auth::generate_hash({
+        let mut bytes = [0u8; 32];
+        thread_rng().fill_bytes(&mut bytes);
+        BASE64_STANDARD_NO_PAD.encode(bytes)
+    });
+}
 use rand::{thread_rng, RngCore};
 use rocket::{
     http::{private::cookie::Expiration, Cookie, CookieJar, SameSite, Status}, request::{FromRequest, Outcome}, response::status::NoContent, serde::json::Json, Request, Route, State
@@ -280,6 +289,9 @@ impl LoginSession {
             .await
             .map_err(|e| LoginError::Internal(e.to_string()))?;
         if login_record.is_none() {
+            // Check the password anyway, so that the answer takes as long as
+            // for a wrong password and the timing does not reveal who has an account
+            let _ = verify_password(password, &DUMMY_PASSWORD_HASH);
             return Err(LoginError::InvalidLogin);
         }
 

@@ -68,6 +68,11 @@ impl Config {
         format!("{}/passwordreset.html", self.site_url)
     }
 
+    /// The website's login page
+    pub fn login_url(&self) -> String {
+        format!("{}/login.html", self.site_url)
+    }
+
     /// The website's host name, for naming the site in emails
     pub(crate) fn site_host(&self) -> &str {
         self.site_url.split_once("://").map(|(_, host)| host).unwrap_or(&self.site_url)

@@ -140,8 +140,17 @@ fn save_to_sent_messages(mb: MessageBuilder<'_>) {
         .filter(|h| h.0.eq("To"))
         .next()
         .unwrap().1;
+    // A list of addresses (e.g. the admin notifications) is joined with ", "
+    fn emails(address: &mail_send::mail_builder::headers::address::Address<'_>) -> String {
+        use mail_send::mail_builder::headers::address::Address;
+        match address {
+            Address::Address(a) => a.email.to_string(),
+            Address::Group(g) => g.addresses.iter().map(emails).collect::<Vec<_>>().join(", "),
+            Address::List(l) => l.iter().map(emails).collect::<Vec<_>>().join(", "),
+        }
+    }
     let to = match to_header {
-        HeaderType::Address(a) => a.unwrap_address().email.to_string(),
+        HeaderType::Address(a) => emails(a),
         _ => "<<missing to address>>".to_string()
     };
 

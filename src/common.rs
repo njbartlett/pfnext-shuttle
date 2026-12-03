@@ -43,3 +43,16 @@ pub fn client_ip(request: &Request<'_>) -> Option<IpAddr> {
         .or_else(|| request.remote().map(|addr| addr.ip()))
         .map(|ip| ip.to_canonical())
 }
+
+/// Request guard for the client's IP address (see `client_ip`), if known
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ClientIp(pub Option<IpAddr>);
+
+#[rocket::async_trait]
+impl<'r> rocket::request::FromRequest<'r> for ClientIp {
+    type Error = std::convert::Infallible;
+
+    async fn from_request(request: &'r Request<'_>) -> rocket::request::Outcome<Self, Self::Error> {
+        rocket::request::Outcome::Success(ClientIp(client_ip(request)))
+    }
+}

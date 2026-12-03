@@ -50,13 +50,7 @@
       </div>
 
       <button id="submitButton" type="submit" class="btn btn-primary" :disabled="!ready">Register User</button>
-      <div v-if="result">
-        <div v-if="result.isExistingUser" class="text-danger">
-          An account already exists with this email address. Please
-          <RouterLink :to="{ name: 'login', query: { email: form.email } }">login</RouterLink> instead.
-        </div>
-        <div v-else :class="{ 'text-danger': result.isError }">{{ result.message }}</div>
-      </div>
+      <div v-if="result" :class="{ 'text-danger': result.isError }">{{ result.message }}</div>
     </form>
   </AuthCard>
 </template>
@@ -64,13 +58,11 @@
 <script setup lang="ts">
 import { computed, reactive, ref } from 'vue'
 import {
-  ApiError, EMAIL_FORMAT_MESSAGE, PHONE_FORMAT_MESSAGE, isValidEmail, isValidPhone, registerUser
+  EMAIL_FORMAT_MESSAGE, PHONE_FORMAT_MESSAGE, isValidEmail, isValidPhone, registerUser
 } from '@pfnext/shared'
 import { useRouter } from 'vue-router'
 import AuthCard from '@/components/AuthCard.vue'
 import { passwordResetUrl } from '@/router'
-
-const HTTP_CONFLICT = 409
 
 const router = useRouter()
 
@@ -87,7 +79,7 @@ const form = reactive({
   terms_agreed: false
 })
 
-const result = ref<{ message: string; isError: boolean; isExistingUser: boolean } | null>(null)
+const result = ref<{ message: string; isError: boolean } | null>(null)
 
 const errors = computed(() => ({
   name: form.name ? null : 'Name must not be empty',
@@ -101,7 +93,7 @@ const errors = computed(() => ({
 const ready = computed(() => Object.values(errors.value).every((error) => error === null))
 
 async function onSubmit() {
-  result.value = { message: 'Processing...', isError: false, isExistingUser: false }
+  result.value = { message: 'Processing...', isError: false }
   try {
     await registerUser({
       name: form.name,
@@ -113,14 +105,10 @@ async function onSubmit() {
       website_url: document.location.host,
       reset_url: passwordResetUrl()
     })
-    result.value = { message: 'Registration email sent!', isError: false, isExistingUser: false }
+    result.value = { message: 'Registration email sent!', isError: false }
     void router.push({ name: 'passwordreset', query: { email: form.email } })
   } catch (error) {
-    result.value = {
-      message: error instanceof Error ? error.message : String(error),
-      isError: true,
-      isExistingUser: error instanceof ApiError && error.status === HTTP_CONFLICT
-    }
+    result.value = { message: error instanceof Error ? error.message : String(error), isError: true }
   }
 }
 </script>

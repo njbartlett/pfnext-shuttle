@@ -28,6 +28,15 @@ CREATE TABLE IF NOT EXISTS failed_login (
     attempted timestamptz NOT NULL
 );
 CREATE INDEX IF NOT EXISTS failed_login_email_idx ON failed_login (email, attempted);
+-- Requests for registration and password reset emails, kept for a day to
+-- limit how many are sent to any one address or for any one client
+CREATE TABLE IF NOT EXISTS account_email_request (
+    email text NOT NULL,
+    client_ip text NULL,
+    requested timestamptz NOT NULL
+);
+CREATE INDEX IF NOT EXISTS account_email_request_email_idx ON account_email_request (email, requested);
+CREATE INDEX IF NOT EXISTS account_email_request_ip_idx ON account_email_request (client_ip, requested);
 CREATE TABLE IF NOT EXISTS loginsession (
     id text PRIMARY KEY,
     uid bigint NOT NULL REFERENCES person ON DELETE CASCADE,
