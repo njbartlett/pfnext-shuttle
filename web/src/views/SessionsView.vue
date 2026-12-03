@@ -176,6 +176,7 @@
           <li>{{ deletingSession.booking_count }} member(s) booked</li>
         </ul>
         <p>This cannot be undone. All related bookings and attendance records will be deleted.</p>
+        <p>Any credits that members spent on their bookings will be refunded to them.</p>
       </template>
     </ConfirmModal>
 

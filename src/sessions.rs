@@ -9,8 +9,9 @@ use serde::Serialize;
 use sqlx::postgres::PgRow;
 use sqlx::{query, query_as, query_scalar, Error, FromRow, PgPool, Postgres, QueryBuilder, Row};
 
-use crate::common::parse_opt_date;
+use crate::common::{parse_opt_date, to_internal_server_err};
 use crate::loginsession::LoginSession;
+use crate::transaction_log::append_log;
 
 pub fn routes() -> Vec<Route> {
     routes![
@@ -410,28 +411,66 @@ async fn create_sessions_batch(
     Ok(Created::new("/sessions".to_string()).body(Json(ids)))
 }
 
+/// Deletes the session, with its bookings, waitlist and attendance records,
+/// and refunds the credits members spent on their bookings. Admins can
+/// delete any session, trainers only their own.
 #[delete("/sessions/<session_id>")]
 async fn delete_session(pool: &State<PgPool>, login: LoginSession, session_id: i64) -> Result<NoContent, ApiError> {
-    let mut qb = QueryBuilder::new("DELETE FROM session WHERE id = ");
-    qb.push_bind(session_id);
-
-    if !login.is_admin() {
-        if login.has_role("trainer") {
-            qb.push(" AND trainer = ");
-            qb.push_bind(login.uid);
-        } else {
-            return Err(ApiError::new(Status::Forbidden, "only admins and trainers can delete sessions".to_string()));
-        }
+    if !login.is_admin() && !login.has_role("trainer") {
+        return Err(ApiError::new(Status::Forbidden, "only admins and trainers can delete sessions".to_string()));
     }
-    qb.push(" RETURNING id");
-    let id: i64 = qb.build()
-        .fetch_optional(pool.inner())
+    let mut tx = pool.begin().await.map_err(to_internal_server_err)?;
+
+    // Lock the booked members, then the session, in the order that booking
+    // takes them, so that a booking made meanwhile can neither deadlock with
+    // this nor be added after the refunds and deleted unrefunded
+    query("SELECT id FROM person WHERE id IN (SELECT person_id FROM booking WHERE session_id = $1) ORDER BY id FOR UPDATE")
+        .bind(session_id)
+        .execute(&mut *tx)
         .await
-        .map_err(|e| ApiError::new(Status::InternalServerError, e.to_string()))?
-        .ok_or_else(|| ApiError::new(Status::NotFound, format!("session id {} not found, or not deletable by current user", session_id)))?
-        .try_get("id")
-        .map_err(|e| ApiError::new(Status::InternalServerError, e.to_string()))?;
-    info!("Deleted session id {}", id);
+        .map_err(to_internal_server_err)?;
+    let mut qb = QueryBuilder::new("SELECT s.datetime, t.name FROM session AS s JOIN session_type AS t ON s.session_type = t.id WHERE s.id = ");
+    qb.push_bind(session_id);
+    if !login.is_admin() {
+        qb.push(" AND s.trainer = ");
+        qb.push_bind(login.uid);
+    }
+    qb.push(" FOR UPDATE OF s");
+    let (datetime, session_type): (DateTime<Utc>, String) = qb.build_query_as()
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(to_internal_server_err)?
+        .ok_or_else(|| ApiError::new(Status::NotFound, format!("session id {} not found, or not deletable by current user", session_id)))?;
+
+    // Delete the bookings, giving back the credits spent on them
+    let refunds: Vec<(String, String, i64)> = query_as("WITH deleted AS (
+                DELETE FROM booking WHERE session_id = $1 RETURNING person_id, credits_used
+            ), refunds AS (
+                SELECT person_id, SUM(credits_used) AS credits FROM deleted WHERE credits_used > 0 GROUP BY person_id
+            )
+            UPDATE person AS p SET credits = p.credits + r.credits
+            FROM refunds AS r WHERE p.id = r.person_id
+            RETURNING p.name, p.email, r.credits")
+        .bind(session_id)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(to_internal_server_err)?;
+
+    query("DELETE FROM session WHERE id = $1")
+        .bind(session_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(to_internal_server_err)?;
+    tx.commit().await.map_err(to_internal_server_err)?;
+    info!("Deleted session id {}, refunding {} member(s)", session_id, refunds.len());
+
+    let originator = Some(login.email);
+    let session_detail = format!("session id={}, type={}, datetime={}", session_id, session_type, datetime);
+    append_log(pool, &originator, "DELETED SESSION", &session_detail).await?;
+    for (name, email, credits) in refunds {
+        append_log(pool, &originator, "REFUNDED CREDITS",
+            &format!("person={} <{}>, credits_refunded={}, for deleted {}", name, email, credits, session_detail)).await?;
+    }
 
     Ok(NoContent)
 }
@@ -528,8 +567,8 @@ mod tests {
     use rocket::http::Status;
     use rocket::serde::json::Json;
     use rocket::State;
-    use sqlx::{query, query_scalar, PgPool, Postgres};
-    use crate::{loginsession::{LoginSession, Roles}, sessions::{create_sessions_batch, list_sessions, NewSession, SessionFullRecord}, users::UserLoginRecord};
+    use sqlx::{query, query_as, query_scalar, PgPool, Postgres};
+    use crate::{loginsession::{LoginSession, Roles}, sessions::{create_sessions_batch, delete_session, list_sessions, NewSession, SessionFullRecord}, users::UserLoginRecord};
 
     #[sqlx::test(fixtures("../schema.sql"))]
     async fn browse_sessions_not_logged_in(pool: PgPool) {
@@ -538,6 +577,42 @@ mod tests {
             .await.unwrap();
         let sessions = list_sessions(State::from(&pool), None, Some("2025-01-01T00:00:00Z".to_string()), Some("2025-01-01T23:59:59Z".to_string()), None, false).await.unwrap();
         assert_eq!(1, sessions.len());
+    }
+
+    #[sqlx::test(fixtures("../schema.sql", "fixtures/users.sql", "fixtures/sessions.sql"))]
+    async fn delete_session_refunds_credits(pool: PgPool) {
+        let person = |email: &'static str| {
+            let pool = pool.clone();
+            async move { query_as::<_, (i64, i16)>("SELECT id, credits FROM person WHERE email = $1").bind(email).fetch_one(&pool).await.unwrap() }
+        };
+        let session_id: i64 = query_scalar("SELECT id FROM session").fetch_one(&pool).await.unwrap();
+        let (session_trainer, _) = person("user1@example.com").await;
+        let (other_trainer, _) = person("trainer@example.com").await;
+        let (paid, paid_credits) = person("user2@example.com").await;
+        let (free, free_credits) = person("admin@example.com").await;
+        query("INSERT INTO booking (person_id, session_id, credits_used) VALUES ($1, $3, 1), ($2, $3, 0)")
+            .bind(paid).bind(free).bind(session_id).execute(&pool).await.unwrap();
+        query("INSERT INTO waitlist (person_id, session_id) VALUES ($1, $2)").bind(other_trainer).bind(session_id).execute(&pool).await.unwrap();
+
+        // Another trainer cannot delete it, and nothing is refunded
+        let err = delete_session(State::from(&pool), create_login(other_trainer, "trainer", "trainer"), session_id).await.unwrap_err();
+        assert_eq!(Status::NotFound, err.0);
+        assert_eq!(paid_credits, person("user2@example.com").await.1);
+
+        // The session's own trainer can; only the credits spent come back
+        delete_session(State::from(&pool), create_login(session_trainer, "user1", "trainer"), session_id).await.unwrap();
+        assert_eq!(paid_credits + 1, person("user2@example.com").await.1);
+        assert_eq!(free_credits, person("admin@example.com").await.1);
+        let remaining: i64 = query_scalar("SELECT (SELECT COUNT(*) FROM session) + (SELECT COUNT(*) FROM booking) + (SELECT COUNT(*) FROM waitlist)")
+            .fetch_one(&pool).await.unwrap();
+        assert_eq!(0, remaining);
+
+        let logged: Vec<(String, String)> = query_as("SELECT type, detail FROM eventlog ORDER BY id").fetch_all(&pool).await.unwrap();
+        let session_detail = format!("session id={session_id}, type=HIIT, datetime=2025-01-01 09:00:00 UTC");
+        assert_eq!(vec![
+            ("DELETED SESSION".to_string(), session_detail.clone()),
+            ("REFUNDED CREDITS".to_string(), format!("person=user2 <user2@example.com>, credits_refunded=1, for deleted {session_detail}")),
+        ], logged);
     }
 
     #[sqlx::test(fixtures("../schema.sql"))]
