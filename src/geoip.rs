@@ -4,25 +4,37 @@
 //! results are cached in memory per address: successful ones for a day and
 //! failures for an hour. This keeps repeated requests from one client fast
 //! and stays within the free services' quotas. Private, loopback and other
-//! non-routable addresses are never looked up.
+//! non-routable addresses are never looked up. At most
+//! MAX_CONCURRENT_LOOKUPS run at once; beyond that, an address goes unlocated
+//! rather than waiting, so a flood of requests cannot pile up lookups.
 
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use public_ip_address::lookup::LookupProvider;
 use public_ip_address::response::LookupResponse;
+use tokio::sync::Semaphore;
 
 const SUCCESS_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 const FAILURE_TTL: Duration = Duration::from_secs(60 * 60);
 const LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_ENTRIES: usize = 10_000;
+const MAX_CONCURRENT_LOOKUPS: usize = 4;
 
 type CacheEntry = (Instant, Option<LookupResponse>);
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct GeoIp {
     cache: Arc<Mutex<HashMap<IpAddr, CacheEntry>>>,
+    lookups: Arc<Semaphore>,
+}
+
+impl Default for GeoIp {
+    fn default() -> Self {
+        Self { cache: Default::default(), lookups: Arc::new(Semaphore::new(MAX_CONCURRENT_LOOKUPS)) }
+    }
 }
 
 impl GeoIp {
@@ -41,7 +53,16 @@ impl GeoIp {
             return cached;
         }
 
-        let result = match tokio::time::timeout(LOOKUP_TIMEOUT, public_ip_address::perform_lookup(Some(ip))).await {
+        // Too many lookups already running: leave this one unlocated, and
+        // uncached so that a later request can try again
+        let Ok(_permit) = self.lookups.try_acquire() else {
+            return None;
+        };
+        // The same providers as public_ip_address::perform_lookup, but without
+        // its file cache, which is rewritten on every lookup and never pruned
+        let providers = [LookupProvider::IpInfo, LookupProvider::IpWhoIs, LookupProvider::MyIp, LookupProvider::FreeIpApi]
+            .into_iter().map(|provider| (provider, None)).collect();
+        let result = match tokio::time::timeout(LOOKUP_TIMEOUT, public_ip_address::perform_lookup_with(providers, Some(ip))).await {
             Ok(Ok(response)) => Some(response),
             Ok(Err(e)) => {
                 warn!("Failed to look up location of {ip}: {e}");
@@ -166,6 +187,16 @@ mod tests {
         response.asn_org = Some("British Telecommunications PLC".to_string());
         response.is_proxy = Some(true);
         assert_eq!("Leeds, England, United Kingdom (GB); AS2856 British Telecommunications PLC; proxy", summarize(&response));
+    }
+
+    #[tokio::test]
+    async fn test_lookups_beyond_the_limit_are_skipped() {
+        let geoip = GeoIp::new();
+        let _running = geoip.lookups.try_acquire_many(super::MAX_CONCURRENT_LOOKUPS as u32).unwrap();
+        // A public address, which would otherwise make a network request
+        assert_eq!(None, geoip.lookup(ip("8.8.8.8")).await);
+        // ...and is not cached as a failure
+        assert!(geoip.cached(&ip("8.8.8.8")).is_none());
     }
 
     #[tokio::test]

@@ -126,7 +126,7 @@ async fn launch() -> Rocket<Build> {
     ].into_iter().flatten().collect::<Vec<Route>>();
 
     // Configure Rocket
-    rocket::build()
+    rocket::custom(common::rocket_figment())
         .manage(config)
         .manage(app_env)
         .manage(pool)

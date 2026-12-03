@@ -1,4 +1,3 @@
-use rocket_client_addr::ClientRealAddr;
 use std::fmt::{Display, Formatter};
 
 use base64::{prelude::BASE64_STANDARD_NO_PAD, Engine};
@@ -506,7 +505,7 @@ impl Display for ClientInfo<'_> {
 
 impl ClientInfo<'_> {
     async fn extract_ip_info<'r>(request: &'r Request<'_>) -> Option<String> {
-        let ip = request.guard::<ClientRealAddr>().await.succeeded()?.get_ipv6().to_canonical();
+        let ip = crate::common::client_ip(request)?;
         let location = match request.rocket().state::<GeoIp>() {
             Some(geoip) => geoip.lookup(ip).await,
             None => None

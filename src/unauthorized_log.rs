@@ -21,7 +21,6 @@
 use rocket::fairing::{Fairing, Info, Kind};
 use rocket::http::Status;
 use rocket::{Request, Response};
-use rocket_client_addr::ClientRealAddr;
 use sqlx::PgPool;
 
 use crate::geoip::{summarize, GeoIp};
@@ -74,8 +73,7 @@ impl Fairing for UnauthorizedLogger {
         };
         // Geolocate only refused requests; anonymous views are ordinary visitors
         let geoip = if refused { request.rocket().state::<GeoIp>().cloned() } else { None };
-        let client_ip = request.guard::<ClientRealAddr>().await.succeeded()
-            .map(|addr| addr.get_ipv6().to_canonical());
+        let client_ip = crate::common::client_ip(request);
 
         // Everything but the location, which is looked up in the background
         let outcome = if refused {
@@ -153,7 +151,7 @@ mod tests {
     fn public() -> &'static str { "ok" }
 
     async fn client(pool: &PgPool) -> Client {
-        let rocket = rocket::build()
+        let rocket = rocket::custom(crate::common::rocket_figment())
             .manage(pool.clone())
             .manage(crate::geoip::GeoIp::new())
             .attach(UnauthorizedLogger)
@@ -182,6 +180,7 @@ mod tests {
         let response = client.get("/required?x=1")
             .header(Header::new("User-Agent", "curl/8.0\tInjected: yes"))
             .header(Header::new("X-Forwarded-For", "203.0.113.7, 10.0.0.1"))
+            .header(Header::new("X-Real-IP", "203.0.113.8"))
             .header(Header::new("do-connecting-ip", "203.0.113.9"))
             .header(Header::new("Referer", "https://example.org/page"))
             .dispatch().await;
@@ -191,9 +190,11 @@ mod tests {
         let (event_type, detail) = &entries[0];
         assert_eq!("UNAUTHORIZED", event_type);
         assert!(detail.starts_with("Session cookie not sent by client | GET /required?x=1 → refused (401 Unauthorized) | IP "), "{detail}");
-        // The client address comes from X-Forwarded-For; 203.0.113.0/24 is
-        // reserved for documentation, so it is not looked up
-        assert!(detail.contains("IP 203.0.113.7 (location unknown)"), "{detail}");
+        // The client address comes from do-connecting-ip, not the headers the
+        // client controls; 203.0.113.0/24 is reserved for documentation, so it
+        // is not looked up
+        assert!(detail.contains("IP 203.0.113.9 (location unknown)"), "{detail}");
+        assert!(detail.contains("X-Real-IP: 203.0.113.8"), "{detail}");
         assert!(detail.contains("X-Forwarded-For: 203.0.113.7, 10.0.0.1"), "{detail}");
         assert!(detail.contains("do-connecting-ip: 203.0.113.9"), "{detail}");
         assert!(detail.contains("User-Agent: curl/8.0 Injected: yes"), "{detail}");
@@ -209,7 +210,7 @@ mod tests {
         // A public address, which would be geolocated if the request were refused
         let response = client.get("/optional")
             .header(Header::new("Authorization", "Basic abc"))
-            .header(Header::new("X-Forwarded-For", "8.8.8.8"))
+            .header(Header::new("do-connecting-ip", "8.8.8.8"))
             .dispatch().await;
         assert_eq!(Status::Ok, response.status());
 
@@ -217,6 +218,22 @@ mod tests {
         let detail = &entries[0].1;
         assert!(detail.starts_with("Authorization header is not a bearer token, and no session cookie sent | GET /optional → served anonymously (200 OK) | IP 8.8.8.8 | "), "{detail}");
         assert!(detail.contains("no User-Agent"), "{detail}");
+    }
+
+    #[sqlx::test]
+    async fn test_client_ip_is_not_taken_from_forwarding_headers(pool: PgPool) {
+        pool.execute(include_str!("../schema.sql")).await.unwrap();
+        let client = client(&pool).await;
+
+        // Without do-connecting-ip (e.g. in local development), the address is
+        // the connection's, whatever the client puts in the other headers
+        client.get("/required")
+            .header(Header::new("X-Forwarded-For", "203.0.113.7"))
+            .header(Header::new("X-Real-IP", "203.0.113.8"))
+            .dispatch().await;
+
+        let detail = &logged(&pool, 1).await[0].1;
+        assert!(!detail.contains("IP 203.0.113."), "{detail}");
     }
 
     #[sqlx::test]

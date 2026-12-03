@@ -31,7 +31,6 @@ result = "1.0.0"
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 rocket = {  version = "0.5.1", features = ["json", "secrets"] }
 rocket_cors = "0.6.0"
-rocket-client-addr = "0.5.4"
 serde = { version = "1.0.198", features = ["derive"] }
 sha2 = "0.10.9"
 sqlx = { version = "0.8.2", features = ["chrono", "postgres", "runtime-tokio-rustls", "macros"] }

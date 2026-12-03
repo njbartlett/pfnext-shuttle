@@ -2696,7 +2696,6 @@ dependencies = [
  "rand_core 0.9.5",
  "result",
  "rocket",
- "rocket-client-addr",
  "rocket_cors",
  "rustls",
  "serde",
@@ -3213,15 +3212,6 @@ dependencies = [
  "ubyte",
  "version_check",
  "yansi",
-]
-
-[[package]]
-name = "rocket-client-addr"
-version = "0.5.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "30ca3b4757605fd3fbdffd2265091d5dad0086403bc9f31d5719c8352b6fa432"
-dependencies = [
- "rocket",
 ]
 
 [[package]]
