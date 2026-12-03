@@ -360,8 +360,27 @@ struct NewActivity {
     amount: f32
 }
 
+/// The most one activity can record, in any units. Far more than anyone does
+/// in a day, and small enough that challenge totals cannot overflow.
+const MAX_AMOUNT: f32 = 1_000_000.0;
+
 impl NewActivity {
     async fn save(&self, pool: &PgPool) -> Result<i64, Error> {
+        if !(0.0..=MAX_AMOUNT).contains(&self.amount) {
+            return Err(Error::InvalidArgument(format!("amount must be from 0 to {MAX_AMOUNT}")));
+        }
+        // An activity for a challenge must fall within the challenge's dates
+        if let Some(challenge_id) = self.challenge_id {
+            let (start, finish): (NaiveDate, NaiveDate) = query_as("SELECT start, finish FROM challenge WHERE id = $1")
+                .bind(challenge_id)
+                .fetch_optional(pool)
+                .await?
+                .ok_or_else(|| Error::InvalidArgument(format!("challenge {challenge_id} not found")))?;
+            if self.date < start || self.date > finish {
+                return Err(Error::InvalidArgument(format!("date must be within the challenge, from {start} to {finish}")));
+            }
+        }
+
         if let Some(activity_type) = self.activity_type {
 
             // Check that the challenge ID activity matches
@@ -1056,6 +1075,33 @@ mod tests {
         let activities = list_activities(State::from(&pool), login, None, Some(user), None, None, None).await.unwrap().0;
         assert_eq!(1, activities.len());
         assert_eq!("Hiking", activities.get(0).unwrap().activity_type.name);
+    }
+
+    #[sqlx::test(fixtures("../schema.sql", "fixtures/users.sql", "fixtures/challenges.sql"))]
+    async fn test_create_activity_out_of_range(pool: PgPool) {
+        let user = find_person_id_by_name(&pool, "user1").await;
+        let challenge = find_challenge_by_name(&pool, "April 2025 Hikes").await;
+        let login = find_user_login_by_name(&pool, "user1", "member").await;
+        let create = |date: NaiveDate, amount: f32| {
+            let pool = pool.clone();
+            let login = login.clone();
+            async move {
+                let activity = NewActivity { person_id: user, challenge_id: Some(challenge), activity_type: None, date, amount };
+                crate::activities::create_activity(State::from(&pool), login, Json(activity)).await.map(|_| ())
+            }
+        };
+        let in_challenge = NaiveDate::from_ymd_opt(2025, 4, 16).unwrap();
+
+        for amount in [-1.0, 1_000_001.0, f32::INFINITY, f32::NAN, 3e38] {
+            assert_eq!(Status::UnprocessableEntity, create(in_challenge, amount).await.unwrap_err().0, "{amount}");
+        }
+        for date in [NaiveDate::from_ymd_opt(2025, 3, 31).unwrap(), NaiveDate::from_ymd_opt(2025, 5, 1).unwrap()] {
+            assert_eq!(Status::UnprocessableEntity, create(date, 1.0).await.unwrap_err().0, "{date}");
+        }
+        assert_eq!(0, count_activities(&pool).await);
+
+        create(in_challenge, 1_000_000.0).await.unwrap();
+        assert_eq!(1, count_activities(&pool).await);
     }
 
     #[sqlx::test(fixtures("../schema.sql", "fixtures/users.sql", "fixtures/challenges.sql"))]
