@@ -5,7 +5,8 @@
 //! [`AuthFailure::record`]. Once the response is ready, [`UnauthorizedLogger`]
 //! writes an UNAUTHORIZED event with the details of the request and the client:
 //! the method and path, the response status, the client's IP address, the
-//! proxy headers, and the User-Agent, Referer, Origin and Host headers.
+//! proxy headers (including DigitalOcean App Platform's do-connecting-ip),
+//! and the User-Agent, Referer, Origin and Host headers.
 //!
 //! The guard also runs on routes where login is optional (e.g. the blog and
 //! session listings, login and logout). Those requests are served anonymously
@@ -89,7 +90,7 @@ impl Fairing for UnauthorizedLogger {
         let mut client_details = vec![
             format!("socket {}", request.remote().map(|a| a.to_string()).unwrap_or_else(|| "unknown".to_string())),
         ];
-        for header in ["X-Forwarded-For", "X-Real-IP", "Forwarded", "User-Agent", "Referer", "Origin", "Host"] {
+        for header in ["X-Forwarded-For", "X-Real-IP", "Forwarded", "do-connecting-ip", "User-Agent", "Referer", "Origin", "Host"] {
             let values: Vec<&str> = request.headers().get(header).collect();
             if !values.is_empty() {
                 client_details.push(format!("{header}: {}", clean(&values.join(", "))));
@@ -181,6 +182,7 @@ mod tests {
         let response = client.get("/required?x=1")
             .header(Header::new("User-Agent", "curl/8.0\tInjected: yes"))
             .header(Header::new("X-Forwarded-For", "203.0.113.7, 10.0.0.1"))
+            .header(Header::new("do-connecting-ip", "203.0.113.9"))
             .header(Header::new("Referer", "https://example.org/page"))
             .dispatch().await;
         assert_eq!(Status::Unauthorized, response.status());
@@ -193,6 +195,7 @@ mod tests {
         // reserved for documentation, so it is not looked up
         assert!(detail.contains("IP 203.0.113.7 (location unknown)"), "{detail}");
         assert!(detail.contains("X-Forwarded-For: 203.0.113.7, 10.0.0.1"), "{detail}");
+        assert!(detail.contains("do-connecting-ip: 203.0.113.9"), "{detail}");
         assert!(detail.contains("User-Agent: curl/8.0 Injected: yes"), "{detail}");
         assert!(detail.contains("Referer: https://example.org/page"), "{detail}");
         assert!(!detail.contains('\t'), "{detail}");
