@@ -1,4 +1,4 @@
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Duration, FixedOffset, Utc};
 use rocket::http::Status;
 use rocket::response::status::{Created, NoContent};
 use crate::apierror::ApiError;
@@ -183,6 +183,12 @@ impl NewSession {
     }
 }
 
+/// The longest period anyone but an admin can list sessions for at once
+const MAX_LISTING_DAYS: i64 = 31;
+
+/// Sessions between `from` and `to`. Admins can leave either out; anyone
+/// else, including anonymous visitors, must give both, at most
+/// MAX_LISTING_DAYS apart.
 #[get("/sessions?<from>&<to>&<trainer_id>&<attended>")]
 async fn list_sessions(
     pool: &State<PgPool>,
@@ -195,6 +201,15 @@ async fn list_sessions(
 
     if attended && !is_admin {
         return Err(ApiError::new(Status::Forbidden, "attendance data only available to admins".to_string()));
+    }
+    let from = parse_opt_date(from)?;
+    let to = parse_opt_date(to)?;
+    if !is_admin {
+        match (from, to) {
+            (Some(from), Some(to)) if to - from <= Duration::days(MAX_LISTING_DAYS) => {},
+            _ => return Err(ApiError::new(Status::UnprocessableEntity,
+                format!("from and to are required, at most {MAX_LISTING_DAYS} days apart")))
+        }
     }
     build_session_query(uid, from, to, trainer_id, attended, &mut qb)?;
     qb.push(" ORDER BY s.datetime ASC");
@@ -229,8 +244,8 @@ async fn get_session(
 
 fn build_session_query(
     booking_person_id: Option<i64>,
-    from: Option<String>,
-    to: Option<String>,
+    parsed_from: Option<DateTime<FixedOffset>>,
+    parsed_to: Option<DateTime<FixedOffset>>,
     trainer_id: Option<i64>,
     show_attended: bool,
     qb: &mut QueryBuilder<Postgres>
@@ -278,8 +293,6 @@ fn build_session_query(
         qb.push(") AS bp ON 1=1");
     }
 
-    let parsed_from = parse_opt_date(from)?;
-    let parsed_to = parse_opt_date(to)?;
     let mut operator: String = " WHERE".to_string();
     if let Some(from) = parsed_from {
         qb.push(operator + " s.datetime >= ");
@@ -523,8 +536,36 @@ mod tests {
         query_scalar::<Postgres, i64>("insert into session (datetime, duration_mins, session_type) values ('2025-01-01 00:00:00+0', 60, 1) returning id")
             .fetch_one(&pool)
             .await.unwrap();
-        let sessions = list_sessions(State::from(&pool), None, None, None, None, false).await.unwrap();
+        let sessions = list_sessions(State::from(&pool), None, Some("2025-01-01T00:00:00Z".to_string()), Some("2025-01-01T23:59:59Z".to_string()), None, false).await.unwrap();
         assert_eq!(1, sessions.len());
+    }
+
+    #[sqlx::test(fixtures("../schema.sql"))]
+    async fn session_list_range_required_except_for_admins(pool: PgPool) {
+        query("insert into session (datetime, duration_mins, session_type) values ('2025-01-01 00:00:00+0', 60, 1), ('2026-01-01 00:00:00+0', 60, 1)")
+            .execute(&pool).await.unwrap();
+        let date = |s: &str| Some(s.to_string());
+        let list = |login: Option<LoginSession>, from: Option<String>, to: Option<String>| {
+            let pool = pool.clone();
+            async move { list_sessions(State::from(&pool), login, from, to, None, false).await.map(|s| s.0.len()) }
+        };
+        let member = Some(create_login(1, "member", "member"));
+        let admin = Some(create_login(2, "admin", "admin"));
+
+        for login in [None, member] {
+            // Missing either end, or longer than allowed
+            for (from, to) in [(None, None), (date("2025-01-01T00:00:00Z"), None), (None, date("2025-01-31T00:00:00Z")),
+                               (date("2024-12-31T00:00:00Z"), date("2025-02-01T00:00:00Z"))] {
+                let err = list(login.clone(), from.clone(), to.clone()).await.unwrap_err();
+                assert_eq!(Status::UnprocessableEntity, err.0, "{from:?} to {to:?}");
+            }
+            // Exactly the longest range allowed
+            assert_eq!(Ok(1), list(login.clone(), date("2024-12-31T00:00:00Z"), date("2025-01-31T00:00:00Z")).await);
+        }
+
+        // Admins can list everything, e.g. for the sessions report
+        assert_eq!(Ok(2), list(admin.clone(), None, None).await);
+        assert_eq!(Ok(1), list(admin, date("2025-06-01T00:00:00Z"), None).await);
     }
 
     #[sqlx::test(fixtures("../schema.sql", "fixtures/users.sql", "fixtures/sessions.sql"))]
@@ -606,7 +647,7 @@ mod tests {
         query_scalar::<Postgres, i64>("insert into session (datetime, duration_mins, session_type, booking_deadline_mins) values ('2025-01-01 00:00:00+0', 60, 1, 120) returning id")
             .fetch_one(&pool)
             .await.unwrap();
-        let sessions = list_sessions(State::from(&pool), None, None, None, None, false).await.unwrap();
+        let sessions = list_sessions(State::from(&pool), None, Some("2025-01-01T00:00:00Z".to_string()), Some("2025-01-01T23:59:59Z".to_string()), None, false).await.unwrap();
         assert_eq!(1, sessions.len());
 
         let session = sessions.get(0).unwrap();

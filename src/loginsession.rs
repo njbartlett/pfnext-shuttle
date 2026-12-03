@@ -151,7 +151,8 @@ impl<'r> FromRequest<'r> for LoginSession {
                 "Session cookie not sent by client"
             };
             info!("{reason}");
-            AuthFailure::record(request, reason.to_string());
+            let credential_sent = authorization.is_some() || request.cookies().get(SESSION_ID).is_some();
+            AuthFailure::record(request, reason.to_string(), credential_sent);
             return Self::set_outcome_error(AuthenticationError::MissingSession, request);
         }
         let sessionid = sessionid.unwrap();
@@ -167,7 +168,7 @@ impl<'r> FromRequest<'r> for LoginSession {
         if login_session.is_none() {
             let reason = format!("Session record not found in table (expired or logged out), sent as {credential}");
             info!("{reason}");
-            AuthFailure::record(request, reason);
+            AuthFailure::record(request, reason, true);
             return Self::set_outcome_error(AuthenticationError::MissingSession, request);
         }
 

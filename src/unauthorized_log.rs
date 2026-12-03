@@ -9,7 +9,9 @@
 //!
 //! The guard also runs on routes where login is optional (e.g. the blog and
 //! session listings, login and logout). Those requests are served anonymously
-//! rather than refused, and the entry's outcome says so. Only refused requests
+//! rather than refused. Ordinary anonymous visits, which send no credential,
+//! are not logged; those that send one that fails (e.g. an expired session)
+//! are, and the entry's outcome says they were served. Only refused requests
 //! have their IP address geolocated; anonymous views log just the address.
 //!
 //! The location lookup can take a moment, so the entry is written in a
@@ -29,16 +31,22 @@ const MAX_HEADER_CHARS: usize = 300;
 
 /// Why the request's login session could not be authenticated
 #[derive(Default)]
-pub struct AuthFailure(Option<String>);
+pub struct AuthFailure(Option<Failure>);
+
+struct Failure {
+    reason: String,
+    /// Whether the request sent a session cookie or Authorization header
+    credential_sent: bool
+}
 
 impl AuthFailure {
-    pub fn record(request: &Request<'_>, reason: String) {
+    pub fn record(request: &Request<'_>, reason: String, credential_sent: bool) {
         // The request-local cache keeps the first reason recorded
-        request.local_cache(|| AuthFailure(Some(reason)));
+        request.local_cache(|| AuthFailure(Some(Failure { reason, credential_sent })));
     }
 
-    fn reason<'r>(request: &'r Request<'_>) -> Option<&'r str> {
-        request.local_cache(AuthFailure::default).0.as_deref()
+    fn failure<'r>(request: &'r Request<'_>) -> Option<&'r Failure> {
+        request.local_cache(AuthFailure::default).0.as_ref()
     }
 }
 
@@ -51,13 +59,18 @@ impl Fairing for UnauthorizedLogger {
     }
 
     async fn on_response<'r>(&self, request: &'r Request<'_>, response: &mut Response<'r>) {
-        let Some(reason) = AuthFailure::reason(request) else {
-            return;
-        };
-        let Some(pool) = request.rocket().state::<PgPool>().cloned() else {
+        let Some(failure) = AuthFailure::failure(request) else {
             return;
         };
         let refused = response.status() == Status::Unauthorized;
+        // An anonymous visitor to a page anyone can see is nothing to note
+        if !refused && !failure.credential_sent {
+            return;
+        }
+        let reason = &failure.reason;
+        let Some(pool) = request.rocket().state::<PgPool>().cloned() else {
+            return;
+        };
         // Geolocate only refused requests; anonymous views are ordinary visitors
         let geoip = if refused { request.rocket().state::<GeoIp>().cloned() } else { None };
         let client_ip = request.guard::<ClientRealAddr>().await.succeeded()
@@ -217,14 +230,16 @@ mod tests {
     }
 
     #[sqlx::test]
-    async fn test_routes_without_login_are_not_logged(pool: PgPool) {
+    async fn test_routes_without_login_and_plain_anonymous_visits_are_not_logged(pool: PgPool) {
         pool.execute(include_str!("../schema.sql")).await.unwrap();
         let client = client(&pool).await;
 
         client.get("/public").dispatch().await;
+        // An anonymous visitor sending no credential, served as usual
+        assert_eq!(Status::Ok, client.get("/optional").dispatch().await.status());
         client.get("/required").dispatch().await;
 
-        // Only the second request is logged
+        // Only the last request is logged
         let entries = logged(&pool, 1).await;
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         let entries_after = logged(&pool, 1).await;
