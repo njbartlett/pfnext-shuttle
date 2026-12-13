@@ -2,6 +2,9 @@ target
 node_modules
 **/node_modules
 mobile
+# audit.Dockerfile scans the mobile app's lockfile
+!mobile/package.json
+!mobile/package-lock.json
 web/dist
 .env
 .git

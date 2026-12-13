@@ -21,8 +21,9 @@
 # 2 when a scan could not be completed (missing tool, no network, ...).
 set -euo pipefail
 
-repo_root="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
-cd "$repo_root"
+# The script lives in the repository root; that is also where the scheduled
+# job's image (audit.Dockerfile) puts it, without a .git directory
+cd "$(dirname "$0")"
 
 npm_args=(--package-lock-only --json)
 scan_mobile=true
@@ -103,9 +104,13 @@ tally() {
 }
 
 echo "== Rust (Cargo.lock)"
-if cargo audit --version >/dev/null 2>&1; then
+# The job's image has the cargo-audit binary but not cargo, so call the
+# binary directly when cargo is missing
+cargo_audit=(cargo audit)
+if ! command -v cargo >/dev/null; then cargo_audit=(cargo-audit audit); fi
+if "${cargo_audit[@]}" --version >/dev/null 2>&1; then
     status=0
-    cargo audit --json 2>"$errlog" | report cargo || status=$?
+    "${cargo_audit[@]}" --json 2>"$errlog" | report cargo || status=$?
     tally "$status"
 else
     echo "  cargo-audit is not installed: cargo install cargo-audit --locked"

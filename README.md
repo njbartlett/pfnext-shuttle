@@ -186,6 +186,22 @@ In production the secrets are set as environment variables in the hosting
 platform. `docker.env` is a local example of that set of variables, and it is
 git-ignored.
 
+## Dependency audit
+
+`./audit-deps.sh` checks `Cargo.lock`, `package-lock.json` and
+`mobile/package-lock.json` against the RustSec and GitHub advisory databases.
+It needs `cargo install cargo-audit --locked`. Run `./audit-deps.sh --help` for
+the options and exit codes.
+
+In production, a scheduled App Platform job runs it once a week and emails the
+report to `email_admin_notifications` (`audit-mail.sh`). The job's image is
+built from `audit.Dockerfile`, and the job needs the same `SMTP_USERNAME` and
+`SMTP_PASSWORD` as the server. To try it locally without sending email:
+
+```sh
+docker build -f audit.Dockerfile -t pfnext-audit . && docker run --rm pfnext-audit --dry-run
+```
+
 ## Mobile app (experimental)
 
 **The mobile app has not been deployed to any users.** It is a second client of
