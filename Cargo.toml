@@ -33,7 +33,7 @@ rocket = {  version = "0.5.1", features = ["json", "secrets"] }
 rocket_cors = "0.6.0"
 serde = { version = "1.0.198", features = ["derive"] }
 sha2 = "0.10.9"
-sqlx = { version = "0.8.2", features = ["chrono", "postgres", "runtime-tokio-rustls", "macros"] }
+sqlx = { version = "0.9.1", features = ["chrono", "postgres", "runtime-tokio", "tls-rustls-ring", "macros"] }
 strfmt = "0.2.4"
 time = { version = "0.3.41", features = ["std"] }
 tokio = { version = "1.37.0", features = ["full"] }

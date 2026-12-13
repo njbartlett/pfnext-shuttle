@@ -19,7 +19,7 @@ use rocket::response::status::{Created, NoContent};
 use rocket::serde::json::Json;
 use rocket::{Route, State};
 use serde::{Deserialize, Serialize};
-use sqlx::{query, query_as, query_scalar, FromRow, PgPool, QueryBuilder};
+use sqlx::{query, query_as, query_scalar, AssertSqlSafe, FromRow, PgPool, QueryBuilder};
 
 use crate::apierror::ApiError;
 use crate::common::to_internal_server_err;
@@ -133,7 +133,8 @@ impl PostFull {
     /// not found
     async fn query_by_id(pool: &PgPool, reader_id: Option<i64>, id: i64, published_only: bool) -> Result<Option<Self>, sqlx::Error> {
         let query = Self::query_where("p.id = $2", published_only);
-        let mut q = query_as(&query).bind(reader_id).bind(id);
+        // Safe: query_where only combines constant text; the values are bound
+        let mut q = query_as(AssertSqlSafe(query)).bind(reader_id).bind(id);
         if published_only {
             q = q.bind(Utc::now().fixed_offset());
         }
@@ -143,7 +144,8 @@ impl PostFull {
     /// not found
     async fn query_by_title(pool: &PgPool, reader_id: Option<i64>, title: &str, published_only: bool) -> Result<Option<Self>, sqlx::Error> {
         let query = Self::query_where("p.title = $2", published_only);
-        let mut q = query_as(&query).bind(reader_id).bind(title);
+        // Safe: query_where only combines constant text; the title is bound
+        let mut q = query_as(AssertSqlSafe(query)).bind(reader_id).bind(title);
         if published_only {
             q = q.bind(Utc::now().fixed_offset());
         }

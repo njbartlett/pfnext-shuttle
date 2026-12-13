@@ -14,7 +14,7 @@ use rocket::{Build, Request, Rocket, Route};
 use rocket_cors::{AllowedHeaders, AllowedOrigins, CorsOptions};
 
 use sqlx::postgres::PgPoolOptions;
-use sqlx::Executor;
+use sqlx::{AssertSqlSafe, Executor};
 
 use user_agent_parser::{self, UserAgentParser};
 
@@ -103,7 +103,8 @@ async fn launch() -> Rocket<Build> {
         .map_err(|e| format!("Failed to open DB schema file {:?}: {}", schema_path, e))
         .unwrap();
     info!("Loaded schema from {:?}", schema_path);
-    pool.execute(schema.as_str()).await
+    // Safe: schema.sql ships with the server; it is not user input
+    pool.execute(AssertSqlSafe(schema)).await
         .map_err(|e| format!("Failed to import DB schema: {}", e))
         .unwrap();
     info!("Imported schema into database.");

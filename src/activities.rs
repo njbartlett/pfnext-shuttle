@@ -12,7 +12,7 @@ use rocket::serde::json::Json;
 use rocket::{Route, State};
 use serde::{Deserialize, Serialize};
 use sqlx::postgres::PgRow;
-use sqlx::{Error, FromRow, PgPool, Postgres, QueryBuilder, Row, query, query_as, query_scalar};
+use sqlx::{AssertSqlSafe, Error, FromRow, PgPool, Postgres, QueryBuilder, Row, query, query_as, query_scalar};
 
 use crate::common::{parse_opt_naive_date, to_internal_server_err};
 use crate::config::Config;
@@ -72,10 +72,10 @@ struct ChallengeRecord {
 }
 
 impl ChallengeRecord {
-    fn _create_query<'a>(
+    fn _create_query(
         challenge_id: Option<i64>,
         person_id: Option<i64>,
-    ) -> QueryBuilder<'a, Postgres> {
+    ) -> QueryBuilder<Postgres> {
         let mut qb: QueryBuilder<Postgres> = QueryBuilder::new("SELECT \
                 c.id, c.name, c.description, c.start, c.finish, c.goal, c.individual_goal, c.daily_goal, \
                 a.id AS activity_type_id, a.name AS activity_type_name, a.units AS activity_type_units, a.step_size AS activity_type_step_size, \
@@ -157,7 +157,8 @@ impl MemberActivitySummary {
             sql.push_str(" LIMIT $3");
         }
 
-        let mut query = query_as(sql.as_str())
+        // Safe: fixed text, plus a fixed LIMIT clause; the values are bound
+        let mut query = query_as(AssertSqlSafe(sql))
             .bind(units)
             .bind(challenge_id);
         if let Some(limit) = limit {

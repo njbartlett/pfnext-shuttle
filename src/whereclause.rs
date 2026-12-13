@@ -56,7 +56,7 @@ impl WhereClause {
 
     pub fn append_to<'args, DB, T>(
         &mut self,
-        qb: &mut QueryBuilder<'args, DB>,
+        qb: &mut QueryBuilder<DB>,
         field_name: &str,
         operator: Operator,
         field_value: T
@@ -76,7 +76,7 @@ impl WhereClause {
 
     pub fn opt_append_to<'args, DB, T>(
         &mut self,
-        qb: &mut QueryBuilder<'args, DB>,
+        qb: &mut QueryBuilder<DB>,
         field_name: &str,
         operator: Operator,
         opt_field_value: Option<T>
@@ -114,7 +114,7 @@ mod tests {
 
         wc.append_to(&mut qb, "name", Operator::ILike, like_contains("thing"));
 
-        assert_eq!("SELECT * FROM things WHERE name ILIKE $1", qb.build().sql());
+        assert_eq!("SELECT * FROM things WHERE name ILIKE $1", qb.build().sql().as_str());
     }
 
     #[test]
@@ -124,7 +124,7 @@ mod tests {
 
         wc.append_to(&mut qb, "id", Operator::Equal, 0);
 
-        assert_eq!("SELECT * FROM things WHERE id = $1", qb.build().sql());
+        assert_eq!("SELECT * FROM things WHERE id = $1", qb.build().sql().as_str());
     }
 
     #[test]
@@ -136,7 +136,7 @@ mod tests {
         wc.append_to(&mut qb, "name", Operator::Equal, "thingy");
         wc.append_to(&mut qb, "size", Operator::GreaterThan, 10);
 
-        assert_eq!("SELECT * FROM things WHERE id = $1 AND name = $2 AND size > $3", qb.build().sql());
+        assert_eq!("SELECT * FROM things WHERE id = $1 AND name = $2 AND size > $3", qb.build().sql().as_str());
     }
 
         #[test]
@@ -147,7 +147,7 @@ mod tests {
         wc.opt_append_to(&mut qb, "id", Operator::Equal, Some(0));
         wc.opt_append_to(&mut qb, "name", Operator::Equal, None::<Option<String>>);
         
-        assert_eq!("SELECT * FROM things WHERE id = $1", qb.build().sql());
+        assert_eq!("SELECT * FROM things WHERE id = $1", qb.build().sql().as_str());
     }
 
 }

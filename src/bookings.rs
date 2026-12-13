@@ -8,7 +8,7 @@ use rocket::serde::Serialize;
 use rocket::{Route, State};
 use serde::Deserialize;
 use sqlx::postgres::PgRow;
-use sqlx::{query, query_as, query_scalar, Error, FromRow, PgConnection, PgExecutor, PgPool, Postgres, QueryBuilder, Row};
+use sqlx::{query, query_as, query_scalar, AssertSqlSafe, Error, FromRow, PgConnection, PgExecutor, PgPool, Postgres, QueryBuilder, Row};
 use unicode_segmentation::UnicodeSegmentation;
 use std::fmt::{Display, Formatter};
 use std::ops::Sub;
@@ -109,12 +109,12 @@ impl FromRow<'_, PgRow> for SessionBookingFull {
 }
 
 impl SessionBookingFull {
-    fn build_query<'a>(
+    fn build_query(
         session_id: Option<i64>,
         person_id: Option<i64>,
         from: Option<DateTime<FixedOffset>>,
         to: Option<DateTime<FixedOffset>>
-    ) -> QueryBuilder<'a, Postgres> {
+    ) -> QueryBuilder<Postgres> {
         // Build the Query
         let mut qb = QueryBuilder::new("SELECT b.person_id, p.name AS person_name, p.email AS person_email, p.status AS person_status, b.session_id, b.credits_used, b.booked_timestamp, \
                     s.datetime AS session_datetime, s.duration_mins AS session_duration_mins, s.location AS session_location_id, l.name AS session_location_name, l.address AS session_location_address, l.url AS session_location_url, \
@@ -853,7 +853,7 @@ async fn get_attendance_stats(
     qb.push(") AS attended_count \
         FROM person AS p \
         ORDER BY attended_count DESC, name");
-    info!("fetching: {}", qb.sql());
+    info!("fetching: {}", qb.sql().as_str());
 
     let stats = qb.build_query_as()
         .fetch_all(pool.inner())
@@ -904,7 +904,8 @@ impl WaitlistEntryFull {
         let mut query_str = "SELECT * FROM (".to_string();
         query_str.push_str(Self::BASE_QUERY);
         query_str.push_str(") AS sub WHERE sub.id = $2");
-        let row = query(&query_str)
+        // Safe: built only from constant text; the ids are bound
+        let row = query(AssertSqlSafe(query_str))
             .bind(session_id)
             .bind(waitlist_id)
             .fetch_one(pool)

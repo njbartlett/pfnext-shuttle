@@ -210,7 +210,7 @@ impl LoginSession {
         Outcome::Error((Status::Unauthorized, e))
     }
 
-    fn query_base<'a>() -> QueryBuilder<'a, Postgres> {
+    fn query_base() -> QueryBuilder<Postgres> {
         return QueryBuilder::new("SELECT s.id AS sessionid, s.loggedin, s.loggedin_from, s.expiry, p.id AS uid, p.name, p.email, p.roles, p.status FROM loginsession s JOIN person p ON s.uid = p.id");
     }
 
