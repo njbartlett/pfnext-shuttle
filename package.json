@@ -12,5 +12,13 @@
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test": "npm run test --workspaces --if-present",
     "test:e2e": "npm run test:e2e -w web"
+  },
+  "overrides": {
+    "js-beautify": {
+      "glob": "^14.0.6",
+      "editorconfig": {
+        "minimatch": "^11.0.8"
+      }
+    }
   }
 }
