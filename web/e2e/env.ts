@@ -70,6 +70,8 @@ export function rocketEnv(): Record<string, string> {
     ROCKET_ADDRESS: '127.0.0.1',
     ROCKET_PORT: String(E2E_PORT),
     COOKIE_SECURE: 'false',
+    // Made-up forecasts: the tests never contact MET Norway
+    WEATHER_FAKE: 'true',
     // Keep the Rocket log readable when the server fails to start
     RUST_LOG: process.env.RUST_LOG ?? 'warn'
   }

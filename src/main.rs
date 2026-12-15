@@ -153,7 +153,8 @@ async fn build_rocket() -> Rocket<Build> {
         weather::routes(),
     ].into_iter().flatten().collect::<Vec<Route>>();
 
-    let weather = weather::Weather::new(&config);
+    // WEATHER_FAKE=true makes up forecasts rather than asking MET Norway
+    let weather = weather::Weather::new(&config, env::var("WEATHER_FAKE").is_ok_and(|v| v == "true"));
 
     // Configure Rocket
     rocket::custom(common::rocket_figment())

@@ -37,6 +37,28 @@ export interface SessionLocation {
   url: string | null
 }
 
+// A location's weather forecast (src/weather.rs): consecutive periods from
+// now to about nine days ahead
+export interface Forecast {
+  // When MET Norway made the forecast, and when the server last got it
+  updated_at: string | null
+  fetched_at: string
+  periods: ForecastPeriod[]
+}
+
+export interface ForecastPeriod {
+  start: string
+  // 1 or 6
+  hours: number
+  // MET Norway's symbol, e.g. "lightrain" or "partlycloudy_day"
+  symbol_code: string
+  // At the start of the period: °C and m/s
+  air_temperature: number | null
+  wind_speed: number | null
+  // Over the period, in mm
+  precipitation_amount: number | null
+}
+
 export interface SessionTrainer {
   id: number
   name: string

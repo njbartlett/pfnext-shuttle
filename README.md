@@ -112,6 +112,7 @@ Settings come from two places:
    | `COOKIE_SECURE` | Defaults to `true`. Set it to `false` when you serve over plain HTTP from a host other than `localhost` |
    | `ROCKET_ADDRESS`, `ROCKET_PORT` | Where the server listens. The default is `127.0.0.1:8000` |
    | `RUST_LOG` | Log level, e.g. `info` |
+   | `WEATHER_FAKE` | `true` serves made-up weather forecasts instead of fetching them from MET Norway. Use it for local development; the end-to-end tests always do |
 
    Ask an existing maintainer for working development values. Never commit
    real secrets.

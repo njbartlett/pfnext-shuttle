@@ -17,11 +17,15 @@
 //! location wait for it. After a failed fetch the last good forecast is still
 //! served, for up to max_staleness, and the fetch is not retried for
 //! failure_retry.
+//!
+//! With WEATHER_FAKE=true in the environment, forecasts are made up here
+//! instead (fake_fetcher), for local development and the end-to-end tests;
+//! MET is never contacted.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use chrono::{DateTime, Duration};
+use chrono::{DateTime, Duration, DurationRound, Timelike};
 #[cfg(not(test))]
 use chrono::Utc;
 use futures::future::BoxFuture;
@@ -242,6 +246,65 @@ fn parse_http_date(value: &str) -> Option<DateTime<chrono::Utc>> {
     DateTime::parse_from_rfc2822(value).ok().map(|d| d.to_utc())
 }
 
+// Made-up forecasts
+
+/// Symbols the fake forecast cycles through, covering each kind of icon
+const FAKE_SYMBOLS: [&str; 12] = [
+    "clearsky", "fair", "partlycloudy", "cloudy", "lightrain", "rainshowers",
+    "rain", "heavyrain", "fog", "sleet", "snow", "rainandthunder",
+];
+
+fn fake_fetcher() -> Fetcher {
+    Arc::new(|_| {
+        let forecast = fake_forecast(Utc::now());
+        Box::pin(async move { Ok(FetchResponse::Modified { forecast, last_modified: None, expires: None }) })
+    })
+}
+
+/// A forecast shaped like MET's from `now`: hourly for 60 hours or a little
+/// more, to a six-hour boundary, then six-hourly to 9 days ahead. The weather
+/// changes every three hours, the same for any location, and is cold enough
+/// for the snow and sleet it shows.
+fn fake_forecast(now: DateTime<chrono::Utc>) -> MetForecast {
+    let start = now.duration_trunc(Duration::hours(1)).unwrap_or(now);
+    let six_hours = Duration::hours(6);
+    let hourly_end = (start + Duration::hours(60)).duration_trunc(six_hours).map(|t| t + six_hours).unwrap_or(start);
+    let end = start + Duration::days(9);
+    let mut timeseries = Vec::new();
+    let mut time = start;
+    while time < end {
+        let hourly = time < hourly_end;
+        let base = FAKE_SYMBOLS[(time.timestamp() / 3600 / 3) as usize % FAKE_SYMBOLS.len()];
+        let symbol_code = match base {
+            "clearsky" | "fair" | "partlycloudy" | "rainshowers" => {
+                format!("{base}_{}", if (6..18).contains(&time.hour()) { "day" } else { "night" })
+            }
+            _ => base.to_string(),
+        };
+        let frozen = base == "snow" || base == "sleet";
+        let daily_swing = 5.0 * ((time.hour() as f64 - 9.0) / 24.0 * std::f64::consts::TAU).sin();
+        let air_temperature = if frozen { 0.5 } else { 9.0 + daily_swing };
+        let wet = ["rain", "sleet", "snow", "thunder"].iter().any(|w| base.contains(w));
+        let period = |hours: f64| MetPeriod {
+            summary: MetSummary { symbol_code: symbol_code.clone() },
+            details: Some(MetPeriodDetails { precipitation_amount: Some(if wet { 0.4 * hours } else { 0.0 }) }),
+        };
+        timeseries.push(MetTimestep {
+            time,
+            data: MetData {
+                instant: MetInstant { details: MetInstantDetails {
+                    air_temperature: Some((air_temperature * 10.0).round() / 10.0),
+                    wind_speed: Some(3.0),
+                } },
+                next_1_hours: hourly.then(|| period(1.0)),
+                next_6_hours: Some(period(6.0)),
+            },
+        });
+        time += if hourly { Duration::hours(1) } else { six_hours };
+    }
+    MetForecast { properties: MetProperties { meta: MetMeta { updated_at: Some(start) }, timeseries } }
+}
+
 // The cache
 
 /// Coordinates in units of 1e-4 degrees: MET's precision, and the cache key
@@ -266,7 +329,12 @@ pub struct Weather {
 }
 
 impl Weather {
-    pub fn new(config: &Config) -> Self {
+    /// Forecasts from MET Norway, or made-up ones if `fake`
+    pub fn new(config: &Config, fake: bool) -> Self {
+        if fake {
+            info!("Using fake weather forecasts");
+            return Self::with_fetcher(fake_fetcher());
+        }
         // MET's terms ask for the app's name and a way to contact its owner
         let user_agent = format!("pfnext/{} {}", env!("CARGO_PKG_VERSION"), config.site_url);
         Self::with_fetcher(met_fetcher(user_agent))
@@ -578,6 +646,23 @@ mod tests {
         let (a, b) = tokio::join!(weather.forecast(51.6384, -0.1561), weather.forecast(51.6384, -0.1561));
         assert!(a.is_some() && b.is_some());
         assert_eq!(1, calls.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn test_fake_forecast() {
+        let forecast = to_forecast(fake_forecast(time("2026-12-15T10:20:00Z")), time("2026-12-15T10:20:00Z"));
+        let periods = &forecast.periods;
+        assert_eq!(time("2026-12-15T10:00:00Z"), periods[0].start);
+        // Consecutive: hourly to the six-hour boundary after 60 hours, then
+        // six-hourly to nine days ahead
+        assert!(periods.windows(2).all(|pair| pair[0].end() == pair[1].start));
+        assert_eq!(62, periods.iter().filter(|p| p.hours == 1).count());
+        assert_eq!(time("2026-12-18T00:00:00Z"), periods[62].start);
+        assert_eq!(time("2026-12-24T12:00:00Z"), periods.last().unwrap().end());
+        // Every kind of weather turns up
+        for base in FAKE_SYMBOLS {
+            assert!(periods.iter().any(|p| p.symbol_code.starts_with(base)), "{base}");
+        }
     }
 
     #[test]

@@ -6,7 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, type BaseWrapper, type DOMWrapper, type VueWrapper } from '@vue/test-utils'
 import type { Router } from 'vue-router'
 import {
-  ApiError, bookSession, cancelBooking, getUserRecord, joinWaitlist, listPolls, listPosts, listSessions, markPostRead, type Session
+  ApiError, bookSession, cancelBooking, getLocationForecast, getUserRecord, joinWaitlist, listPolls, listPosts, listSessions, markPostRead,
+  type Forecast, type Session
 } from '@pfnext/shared'
 import SessionsView from './SessionsView.vue'
 import { apiError, clearApiError } from '@/stores/apiError'
@@ -562,5 +563,77 @@ describe('SessionsView calendar on a narrow screen', () => {
     await flushPromises()
     expect(listSessions).toHaveBeenLastCalledWith(new Date('2025-06-04T00:00:00Z'), new Date('2025-06-05T00:00:00Z'))
     expect(pagerLabels()).toEqual(['Today', 'Tomorrow', 'Fri 6 Jun'])
+  })
+})
+
+describe('SessionsView weather', () => {
+  // Covers the fixture session at 09:00 UTC on 5 June
+  const FORECAST: Forecast = {
+    updated_at: '2025-06-04T09:00:00Z',
+    fetched_at: '2025-06-04T09:30:00Z',
+    periods: [
+      { start: '2025-06-05T08:00:00Z', hours: 1, symbol_code: 'cloudy', air_temperature: 13.2, wind_speed: 2, precipitation_amount: 0 },
+      { start: '2025-06-05T09:00:00Z', hours: 1, symbol_code: 'lightrain', air_temperature: 14.6, wind_speed: 3.4, precipitation_amount: 0.3 }
+    ]
+  }
+
+  function indicators() {
+    return wrapper.findAll('.weather-indicator')
+  }
+
+  it('shows the icon and temperature for an upcoming session, with the credit', async () => {
+    vi.mocked(listSessions).mockResolvedValue([makeSession()])
+    vi.mocked(getLocationForecast).mockResolvedValue(FORECAST)
+    await mountSessions()
+
+    expect(getLocationForecast).toHaveBeenCalledExactlyOnceWith(makeSession().location!.id)
+    const indicator = card().find('.weather-indicator')
+    expect(indicator.find('i').classes()).toContain('bi-cloud-drizzle')
+    expect(indicator.text()).toBe('Light rain\u00a015°C')
+    expect(indicator.attributes('title')).toBe('Light rain, 15°C, 0.3 mm precipitation, wind 3 m/s. Forecast for the hour from 10:00.')
+    expect(wrapper.text()).toContain('Weather forecasts from MET Norway (CC BY 4.0).')
+
+    // And in the list view, without asking again
+    await wrapper.find('button[title="Switch to List View"]').trigger('click')
+    await flushPromises()
+    expect(indicators()).toHaveLength(1)
+    expect(indicators()[0].text()).toBe('Light rain\u00a015°C')
+    expect(getLocationForecast).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows the sessions without waiting for the forecast', async () => {
+    vi.mocked(listSessions).mockResolvedValue([makeSession()])
+    let resolveForecast: (forecast: Forecast) => void = () => undefined
+    vi.mocked(getLocationForecast).mockReturnValue(new Promise((resolve) => (resolveForecast = resolve)))
+    await mountSessions()
+
+    expect(card().text()).toContain('10:00 HIIT')
+    expect(indicators()).toHaveLength(0)
+    expect(wrapper.text()).not.toContain('MET Norway')
+
+    resolveForecast(FORECAST)
+    await flushPromises()
+    expect(indicators()).toHaveLength(1)
+  })
+
+  it('leaves out the weather, without an error, when the forecast fails', async () => {
+    vi.mocked(listSessions).mockResolvedValue([makeSession()])
+    vi.mocked(getLocationForecast).mockRejectedValue(new ApiError(503, 'error', 'weather forecast unavailable'))
+    await mountSessions()
+
+    expect(card().text()).toContain('10:00 HIIT')
+    expect(indicators()).toHaveLength(0)
+    expect(wrapper.text()).not.toContain('MET Norway')
+    // afterEach checks that no error was shown
+  })
+
+  it('asks for no forecast for past sessions, nor those beyond its range', async () => {
+    vi.mocked(listSessions).mockResolvedValue([
+      makeSession({ id: 1, datetime: '2025-06-03T09:00:00Z' }),
+      makeSession({ id: 2, datetime: '2025-06-15T09:00:00Z' })
+    ])
+    await mountSessions()
+
+    expect(getLocationForecast).not.toHaveBeenCalled()
   })
 })

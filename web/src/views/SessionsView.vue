@@ -91,6 +91,7 @@
               <a v-if="session.location.url" :href="session.location.url" :class="{ 'link-secondary': isPast(session.datetime) }">{{ session.location.name }}</a>
               <span v-else>{{ session.location.name }}</span>
             </span>
+            <WeatherIndicator :period="forecasts.periodFor(session)" class="mx-1" />
             <BookingCountPill :session="session" />
             <FreeSessionPill :session="session" />
             <SessionRatings :session="session" />
@@ -133,9 +134,10 @@
                 <BookingCountPill :session="session" class="ms-auto" />
                 <FreeSessionPill :session="session" class="ms-1" />
               </div>
-              <div v-if="session.location">
+              <div v-if="session.location" class="d-flex align-items-center">
                 <a v-if="session.location.url" :href="session.location.url" :class="{ 'link-secondary': isPast(session.datetime) }"><i class="bi bi-geo-alt-fill"></i>&nbsp;{{ session.location.name }}</a>
                 <span v-else><i class="bi bi-geo-alt-fill"></i>&nbsp;{{ session.location.name }}</span>
+                <WeatherIndicator :period="forecasts.periodFor(session)" class="ms-auto ps-1" />
               </div>
               <div v-if="session.trainer">
                 <a v-if="session.trainer.url" :href="session.trainer.url" :class="{ 'link-secondary': isPast(session.datetime) }"><i class="bi bi-person-arms-up"></i>&nbsp;{{ session.trainer.name }}</a>
@@ -163,6 +165,10 @@
       <template v-if="shownDays === 1">Showing {{ displayFullDate(shownStart) }}. Found {{ sessions.length }} session(s) for selected day.</template>
       <template v-else>Showing week commencing {{ displayFullDate(shownStart) }}. Found {{ sessions.length }} session(s) for selected week.</template>
       Session times shown are local to the venue.
+      <template v-if="forecasts.anyShown.value">
+        Weather forecasts from <a :href="WEATHER_CREDIT.url" class="link-secondary">{{ WEATHER_CREDIT.name }}</a>
+        (<a :href="WEATHER_CREDIT.licenceUrl" class="link-secondary">{{ WEATHER_CREDIT.licenceName }}</a>).
+      </template>
     </p>
 
     <!-- Delete confirmation -->
@@ -253,7 +259,7 @@ import { useRoute } from 'vue-router'
 import {
   addDays, bookSession, cancelBooking, deleteSession, displayDate, displayDateRange, displayFullDate, displayLongDate, displayRelativeDay,
   displayVenueDate, displayVenueTime, getUserRecord, isPast, isSameDay, joinWaitlist, leaveWaitlist, listPolls, listPosts, listSessions,
-  markPostRead, postLocation, saveFeedback, startOfDay, startOfWeek, type PollWithVotes, type PostSummary, type Session, type UserRecord
+  markPostRead, postLocation, saveFeedback, startOfDay, startOfWeek, WEATHER_CREDIT, type PollWithVotes, type PostSummary, type Session, type UserRecord
 } from '@pfnext/shared'
 import BookingCountPill from '@/components/BookingCountPill.vue'
 import FreeSessionPill from '@/components/FreeSessionPill.vue'
@@ -263,6 +269,8 @@ import PagerBar from '@/components/PagerBar.vue'
 import PageTitle from '@/components/PageTitle.vue'
 import SessionControls from '@/components/SessionControls.vue'
 import SessionRatings from '@/components/SessionRatings.vue'
+import WeatherIndicator from '@/components/WeatherIndicator.vue'
+import { useForecasts } from '@/composables/useForecasts'
 import { useMediaQuery } from '@/composables/useMediaQuery'
 import { useNow } from '@/composables/useNow'
 import { usePagedWindow } from '@/composables/usePagedWindow'
@@ -296,6 +304,8 @@ const query = useQueryState()
 const narrowScreen = useMediaQuery(NARROW_SCREEN_QUERY)
 
 const sessions = ref<Session[]>([])
+// Asked for once the sessions arrive, never holding them up
+const forecasts = useForecasts(sessions)
 const userRecord = ref<UserRecord | null>(null)
 const polls = ref<PollWithVotes[]>([])
 const posts = ref<PostSummary[]>([])
