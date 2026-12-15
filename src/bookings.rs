@@ -11,7 +11,6 @@ use sqlx::postgres::PgRow;
 use sqlx::{query, query_as, query_scalar, AssertSqlSafe, Error, FromRow, PgConnection, PgExecutor, PgPool, Postgres, QueryBuilder, Row};
 use unicode_segmentation::UnicodeSegmentation;
 use std::fmt::{Display, Formatter};
-use std::ops::Sub;
 
 use crate::common::{parse_opt_date, to_internal_server_err};
 use crate::config::{AppEnv, Config};
@@ -1111,13 +1110,13 @@ async fn _promote_waitlist(
 
 #[cfg(test)]
 mod tests {
-    use std::ops::{Add, Sub};
+    use std::ops::Add;
     use chrono::{DateTime, Days, Duration, FixedOffset, TimeDelta};
     use rocket::http::Status;
     use rocket::serde::json::Json;
     use crate::apierror::{ApiError, CREDITS_OPT_IN_REQUIRED};
     use rocket::State;
-    use sqlx::{query, query_as, query_scalar, Executor, FromRow, PgPool, Postgres, Row};
+    use sqlx::{query, query_as, query_scalar, Executor, FromRow, PgPool, Row};
     use crate::loginsession::{LoginSession, Roles};
     use crate::mock_chrono::{set_timestamp_datetime, set_timestamp_rfc3339, Utc};
     use crate::notifications;

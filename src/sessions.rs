@@ -597,12 +597,12 @@ async fn list_session_types(pool: &State<PgPool>, deprecated: Option<bool>) -> R
 
 #[cfg(test)]
 mod tests {
-    use chrono::{Days, Duration, Utc};
+    use chrono::{Days, Utc};
     use rocket::http::Status;
     use rocket::serde::json::Json;
     use rocket::State;
     use sqlx::{query, query_as, query_scalar, PgPool, Postgres};
-    use crate::{loginsession::{LoginSession, Roles}, sessions::{create_session, create_sessions_batch, delete_session, list_sessions, update_session, NewSession, SessionFullRecord, DEFAULT_MIN_BOOKINGS_FREE, DEFAULT_MIN_BOOKINGS_PAID}, users::UserLoginRecord};
+    use crate::{loginsession::{LoginSession, Roles}, sessions::{create_session, create_sessions_batch, delete_session, list_sessions, update_session, NewSession, DEFAULT_MIN_BOOKINGS_FREE, DEFAULT_MIN_BOOKINGS_PAID}, users::UserLoginRecord};
 
     #[sqlx::test(fixtures("../schema.sql"))]
     async fn browse_sessions_not_logged_in(pool: PgPool) {

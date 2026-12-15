@@ -3,9 +3,7 @@ use std::collections::HashMap;
 
 use chrono::{NaiveDate, TimeZone};
 use chrono_tz::Tz;
-use futures::future::try_join_all;
 use rocket::http::Status;
-use rocket::http::ext::IntoCollection;
 use rocket::response::status::{Created, NoContent};
 use crate::apierror::ApiError;
 use rocket::serde::json::Json;
@@ -17,7 +15,7 @@ use sqlx::{AssertSqlSafe, Error, FromRow, PgPool, Postgres, QueryBuilder, Row, q
 use crate::common::{parse_opt_naive_date, to_internal_server_err};
 use crate::config::Config;
 use crate::loginsession::LoginSession;
-use crate::whereclause::Operator::{Equal, GreaterThan, GreaterThanOrEqual, LessThanOrEqual};
+use crate::whereclause::Operator::{Equal, GreaterThanOrEqual, LessThanOrEqual};
 use crate::whereclause::WhereClause;
 
 #[cfg(test)]
@@ -185,7 +183,7 @@ impl MemberActivitySummary {
         Ok(summaries)
     }
     
-    async fn query_daily_goals<'r>(pool: &sqlx::Pool<Postgres>, challenge_id: i64, limit: &Option<i32>, daily_goal: f32) -> Result<Vec<MemberActivitySummary>, Error> {
+    async fn query_daily_goals<'r>(pool: &sqlx::Pool<Postgres>, challenge_id: i64, _limit: &Option<i32>, daily_goal: f32) -> Result<Vec<MemberActivitySummary>, Error> {
         // Query activity totals by user and date
         let rows = query("SELECT p.id, p.name, a.date, SUM(a.amount) AS amount
                 FROM person AS p
@@ -222,7 +220,7 @@ impl MemberActivitySummary {
             }
         }
 
-        // TODO: implement limits
+        // TODO: implement limits (the `_limit` parameter is currently ignored)
 
         let mut summaries: Vec<MemberActivitySummary> = activity_map.into_values().collect();
         // Sort summaries descending on total_amount field
@@ -580,15 +578,6 @@ async fn list_challenges<'r>(
     Ok(Json(results))
 }
 
-async fn expand_record_if_active(pool: &PgPool, record: &ChallengeRecord, person_id: i64, today: &NaiveDate, leaderboard_limit: &Option<i32>) -> Result<ChallengeFull, Error> {
-    let mut full = ChallengeFull::copy_record(record);
-    if today >= &full.start {
-        full = full.expand_daily_activities(pool, person_id, today).await?
-            .expand_leaderboard(pool, leaderboard_limit).await?;
-    }
-    Ok(full)
-}
-
 #[get("/challenges/<id>?<person_id>&<leaderboard_limit>&<date_now>")]
 async fn get_challenge<'r>(
     pool: &State<PgPool>,
@@ -678,16 +667,15 @@ async fn delete_activity(
 
 #[cfg(test)]
 mod tests {
-    use chrono::{Days, NaiveDate, Utc};
+    use chrono::NaiveDate;
     use rocket::http::Status;
     use crate::apierror::ApiError;
     use rocket::serde::json::Json;
     use rocket::State;
-    use sqlx::{query_scalar, PgPool, Row};
+    use sqlx::{query_scalar, PgPool};
 
-    use crate::activities::{get_activity, list_activities, Activity, ChallengeFull, NewActivity};
+    use crate::activities::{list_activities, Activity, ChallengeFull, NewActivity};
     use crate::config::Config;
-    use crate::loginsession::{LoginSession, Roles};
     use crate::mock_chrono::set_timestamp_rfc3339;
     use crate::testcommon::{find_user_login_by_name, find_person_id_by_name};
 

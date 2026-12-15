@@ -69,10 +69,10 @@ async fn read_log(
 
 #[cfg(test)]
 mod tests {
-    use chrono::{DateTime, Days, Duration, Utc};
+    use chrono::{DateTime, Days, Utc};
     use rocket::{http::Status, State};
     use crate::apierror::ApiError;
-    use sqlx::{query, query_as, Executor, PgPool, Row};
+    use sqlx::{query, Executor, PgPool, Row};
     use crate::loginsession::{LoginSession, Roles};
 
     const DUMMY_SESSION_ID: &str = "xxx";

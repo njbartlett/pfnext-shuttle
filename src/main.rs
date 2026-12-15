@@ -36,12 +36,14 @@ mod transaction_log;
 mod unauthorized_log;
 mod loginsession;
 mod min_bookings_job;
+#[cfg(test)]
 mod mock_chrono;
 mod notifications;
 mod polls;
 mod s3;
 mod sessions;
 mod templates;
+#[cfg(test)]
 mod testcommon;
 mod users;
 mod whereclause;

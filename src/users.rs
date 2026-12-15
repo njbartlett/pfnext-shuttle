@@ -3,7 +3,7 @@ use std::ops::Add;
 use chrono::{DateTime, Duration, Utc};
 use password_auth::{generate_hash, verify_password};
 use passwords::PasswordGenerator;
-use rocket::http::{Header, Status};
+use rocket::http::Status;
 use rocket::response::status::{Accepted, NoContent};
 use crate::apierror::ApiError;
 use rocket::serde::json::Json;
@@ -82,28 +82,7 @@ impl UserLoginRecord {
     }
 }
 
-#[derive(Deserialize)]
-struct LoginRequest {
-    email: String,
-    password: String,
-}
-
-#[derive(Responder)]
-#[response(status = 200, content_type = "application/json")]
-struct LoginResponse {
-    inner: Json<LoggedInUser>,
-    cookie: Header<'static>
-}
-
-#[derive(Serialize)]
-struct LoggedInUser {
-    id: i64,
-    name: String,
-    email: String,
-    roles: Vec<String>,
-    access_token: String
-}
-
+#[cfg(test)]
 async fn verify_user_by_id(pool: &PgPool, user_id: i64, password: &str) -> Result<UserLoginRecord, ApiError> {
     let user_record = UserLoginRecord::load_by_id(pool, user_id)
         .await.map_err(|e| ApiError::new(Status::InternalServerError, e.to_string()))?
@@ -111,6 +90,7 @@ async fn verify_user_by_id(pool: &PgPool, user_id: i64, password: &str) -> Resul
     verify_user(user_record, password)
 }
 
+#[cfg(test)]
 async fn verify_user_by_email(pool: &PgPool, email: &str, password: &str) -> Result<UserLoginRecord, ApiError> {
     let user_record = UserLoginRecord::load_by_email(pool, email)
         .await.map_err(|e| ApiError::new(Status::InternalServerError, e.to_string()))?
@@ -126,13 +106,6 @@ fn verify_user(login_record: UserLoginRecord, password: &str) -> Result<UserLogi
         .map_err(|_| ApiError::new(Status::Unauthorized, INVALID_LOGIN_MESSAGE.to_string()))?;
 
     Ok(login_record)
-}
-
-#[derive(Deserialize)]
-struct UpdatePasswordRequest {
-    username: String,
-    current_password: String,
-    new_password: String
 }
 
 #[derive(Deserialize)]
@@ -740,7 +713,7 @@ mod tests {
     use rocket::http::Status;
     use rocket::State;
     use crate::apierror::ApiError;
-    use sqlx::{query, query_as, Column, Executor, FromRow, PgPool, Row};
+    use sqlx::{query, query_as, Executor, FromRow, PgPool, Row};
     use crate::users::{find_users, get_user, list_users, UserListing};
     use crate::loginsession::{LoginSession, Roles};
 
@@ -881,7 +854,7 @@ mod tests {
     async fn list_users_nonadmin(pool: PgPool) {
         pool.execute(include_str!("../schema.sql")).await.unwrap();
         let user1 = create_person(&pool, "joe@example.com", None, "member", 0).await;
-        let user2 = create_person(&pool, "bob@example.com", None, "member", 0).await;
+        let _user2 = create_person(&pool, "bob@example.com", None, "member", 0).await;
 
         let result = find_users(&pool, &create_login(user1, "user1§", "member"), None, None, None).await.unwrap();
         assert_eq!(1, result.len());

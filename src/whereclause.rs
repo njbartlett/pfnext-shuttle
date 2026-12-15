@@ -3,8 +3,10 @@ use sqlx::{Database, Encode, QueryBuilder, Type};
 #[derive(Debug)]
 pub enum Operator {
     Equal,
+    #[allow(dead_code)]
     LessThan,
     LessThanOrEqual,
+    #[allow(dead_code)]
     GreaterThan,
     GreaterThanOrEqual,
     /// Case-insensitive pattern match (Postgres `ILIKE`). Use [`like_contains`] to build a

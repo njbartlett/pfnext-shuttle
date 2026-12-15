@@ -3,7 +3,9 @@ use std::cell::RefCell;
 
 use mail_send::mail_builder::headers::address::Address;
 use mail_send::mail_builder::MessageBuilder;
-use mail_send::{Error, SmtpClientBuilder, Credentials};
+#[cfg(not(test))]
+use mail_send::{SmtpClientBuilder, Credentials};
+#[cfg(not(test))]
 use mail_send::smtp::message::{IntoMessage, Message};
 
 use crate::config::{AppEnv, Config};
@@ -133,15 +135,15 @@ pub fn get_sent_messages() -> Vec<(String, String, String)> {
 }
 
 #[cfg(test)]
-fn internal_send_email_fire_forget<'a>(mb: MessageBuilder<'a>, _: &Config, _: &AppEnv) -> Result<(), Error> {
+fn internal_send_email_fire_forget<'a>(mb: MessageBuilder<'a>, _: &Config, _: &AppEnv) -> Result<(), mail_send::Error> {
     save_to_sent_messages(mb);
     Ok(())
 }
 #[cfg(test)]
 async fn internal_send_email_async<'a>(
     mb: MessageBuilder<'a>,
-    config: &Config,
-    app_env: &AppEnv
+    _config: &Config,
+    _app_env: &AppEnv
 
 ) -> Result<(), mail_send::Error> {
     save_to_sent_messages(mb);
@@ -189,6 +191,7 @@ fn save_to_sent_messages(mb: MessageBuilder<'_>) {
 
 }
 
+#[cfg(not(test))]
 async fn internal_send_message<'a>(
     message: Message<'a>,
     client_builder: SmtpClientBuilder<String>

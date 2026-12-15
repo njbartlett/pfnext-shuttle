@@ -20,7 +20,7 @@ lazy_static::lazy_static! {
 }
 use rand::{thread_rng, RngCore};
 use rocket::{
-    http::{private::cookie::Expiration, Cookie, CookieJar, SameSite, Status}, request::{FromRequest, Outcome}, response::status::NoContent, serde::json::Json, Request, Route, State
+    http::{Cookie, CookieJar, SameSite, Status}, request::{FromRequest, Outcome}, response::status::NoContent, serde::json::Json, Request, Route, State
 };
 use serde::{Deserialize, Serialize};
 use sqlx::{postgres::{PgRow, PgTypeInfo}, query, Decode, FromRow, PgPool, Postgres, QueryBuilder, Row, Type};
