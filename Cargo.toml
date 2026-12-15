@@ -25,6 +25,8 @@ password-auth = "1"
 public-ip-address = "0.3.3"
 rand = "0.8.5"
 rand_chacha = "0.9.0"
+# Weather forecasts from MET Norway (weather.rs); already in the build through public-ip-address
+reqwest = { version = "0.12.28", features = ["json", "gzip"] }
 rand_core = {version = "0.9.3", features = ["os_rng"] }
 result = "1.0.0"
 # Direct dependency only to select the TLS crypto provider at startup (see notifications::install_crypto_provider)

@@ -46,6 +46,7 @@ mod templates;
 #[cfg(test)]
 mod testcommon;
 mod users;
+mod weather;
 mod whereclause;
 
 #[catch(401)]
@@ -149,7 +150,10 @@ async fn build_rocket() -> Rocket<Build> {
         backup::routes(),
         polls::routes(),
         blog::api_routes(),
+        weather::routes(),
     ].into_iter().flatten().collect::<Vec<Route>>();
+
+    let weather = weather::Weather::new(&config);
 
     // Configure Rocket
     rocket::custom(common::rocket_figment())
@@ -159,6 +163,7 @@ async fn build_rocket() -> Rocket<Build> {
         .manage(s3_store)
         .manage(user_agent_parser)
         .manage(geoip::GeoIp::new())
+        .manage(weather)
         .attach(cors)
         // Logs requests whose login session could not be authenticated
         .attach(unauthorized_log::UnauthorizedLogger)
