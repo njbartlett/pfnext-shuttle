@@ -16,11 +16,12 @@ vi.mock('@pfnext/shared', () => import('@/testing/sharedMock').then((m) => m.moc
 
 const NO_TRAINER_TYPE = { id: 2, name: 'On The Move', requires_trainer: false, cost: 0, deprecated: false }
 
-// Session 7 as the API returns it: 45 minutes, limited to 10, 1h30 deadline
+// Session 7 as the API returns it: 45 minutes, 4 to 10 bookings, 1h30 deadline
 const STORED = makeSession({
   datetime: '2025-06-05T09:30:00Z',
   duration_mins: 45,
   max_booking_count: 10,
+  min_booking_count: 4,
   cost: 2,
   booking_deadline_duration_mins: 90
 })
@@ -34,6 +35,7 @@ const REQUEST: NewSession = {
   trainer_id: TRAINER.id,
   cost: 2,
   max_bookings: 10,
+  min_bookings: 4,
   notes: 'Bring water',
   booking_deadline_mins: 90
 }
@@ -62,6 +64,7 @@ function formValues() {
     cost: value('#editSessionCost'),
     limitEnabled: (wrapper.find('input[type=checkbox]').element as HTMLInputElement).checked,
     limit: value('#editSessionBookingLimit'),
+    minBookings: value('#editSessionMinBookings'),
     trainer: value('#editSessionTrainer'),
     location: value('#editSessionLocation'),
     deadlineHours: value('#editSessionBookingDeadlineHours'),
@@ -78,6 +81,7 @@ const STORED_FORM = {
   cost: '2',
   limitEnabled: true,
   limit: '10',
+  minBookings: '4',
   trainer: '2',
   location: '3',
   deadlineHours: '1',
@@ -110,6 +114,7 @@ describe('EditSessionView opening', () => {
     expect(listUsers).toHaveBeenCalledWith({ role: 'trainer' })
     expect(wrapper.find('#editSessionSubmit').attributes('disabled')).toBeDefined()
     expect(wrapper.find('#editSessionType').findAll('option').map((o) => o.text())).toEqual(['Type…', 'HIIT', 'On The Move'])
+    expect(value('#editSessionMinBookings')).toBe('0')
   })
 
   it('fills the form from ?edit=', async () => {
@@ -189,6 +194,59 @@ describe('EditSessionView validation', () => {
     expect(wrapper.text()).not.toContain('require a trainer')
     expect(value('#editSessionCost')).toBe('0')
     expect(wrapper.find('#editSessionSubmit').attributes('disabled')).toBeUndefined()
+  })
+})
+
+describe('EditSessionView minimum bookings', () => {
+  it('sends a changed minimum', async () => {
+    vi.mocked(updateSession).mockResolvedValue(undefined)
+    await mountEditor('/edit_session.html?edit=7')
+
+    await wrapper.find('#editSessionMinBookings').setValue('0')
+    await wrapper.find('#editSessionSubmit').trigger('click')
+    await flushPromises()
+
+    expect(updateSession).toHaveBeenCalledWith(7, { ...REQUEST, min_bookings: 0 })
+  })
+
+  it('rejects a negative minimum or one above the maximum', async () => {
+    await mountEditor('/edit_session.html?edit=7')
+
+    await wrapper.find('#editSessionMinBookings').setValue('-1')
+    expect(wrapper.text()).toContain('Min bookings must be a non-negative whole number')
+    expect(wrapper.find('#editSessionSubmit').attributes('disabled')).toBeDefined()
+
+    await wrapper.find('#editSessionMinBookings').setValue('11')
+    expect(wrapper.text()).toContain('Min bookings cannot be more than max bookings')
+    expect(wrapper.find('#editSessionSubmit').attributes('disabled')).toBeDefined()
+
+    // Without a maximum, any minimum is allowed
+    await wrapper.find('input[type=checkbox]').setValue(false)
+    expect(wrapper.text()).not.toContain('Min bookings cannot be more than max bookings')
+    expect(wrapper.find('#editSessionSubmit').attributes('disabled')).toBeUndefined()
+  })
+
+  it('defaults a new session to 3 if paid and 0 if free, until the user sets it', async () => {
+    await mountEditor('/edit_session.html')
+
+    // HIIT costs 1; On The Move is free
+    await wrapper.find('#editSessionType').setValue(String(SESSION_TYPE.id))
+    expect(value('#editSessionMinBookings')).toBe('3')
+    await wrapper.find('#editSessionType').setValue(String(NO_TRAINER_TYPE.id))
+    expect(value('#editSessionMinBookings')).toBe('0')
+    await wrapper.find('#editSessionCost').setValue('2')
+    expect(value('#editSessionMinBookings')).toBe('3')
+
+    await wrapper.find('#editSessionMinBookings').setValue('5')
+    await wrapper.find('#editSessionCost').setValue('0')
+    expect(value('#editSessionMinBookings')).toBe('5')
+  })
+
+  it('keeps an existing session\'s minimum when its cost changes', async () => {
+    await mountEditor('/edit_session.html?edit=7')
+
+    await wrapper.find('#editSessionCost').setValue('0')
+    expect(value('#editSessionMinBookings')).toBe('4')
   })
 })
 

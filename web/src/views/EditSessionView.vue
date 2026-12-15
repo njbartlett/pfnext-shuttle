@@ -36,9 +36,9 @@
           </div>
         </div>
 
-        <!-- Type, cost and limit -->
+        <!-- Type, cost and limits -->
         <div class="mb-2 row">
-          <div class="col-4">
+          <div class="col-3">
             <label for="editSessionType" class="form-label">Type</label>
             <select id="editSessionType" v-model="form.session_type_id" class="form-control" :class="{ 'is-invalid': errors.session_type_id }" required @change="onChangeSessionType">
               <option disabled :value="null">Type&hellip;</option>
@@ -46,12 +46,17 @@
             </select>
             <div class="invalid-feedback">{{ errors.session_type_id }}</div>
           </div>
-          <div class="col-4">
+          <div class="col-3">
             <label for="editSessionCost" class="form-label">Cost</label>
             <input id="editSessionCost" v-model.number="form.cost" type="number" class="form-control" :class="{ 'is-invalid': errors.cost }" title="Credits cost" aria-label="Credits cost">
             <div class="invalid-feedback">{{ errors.cost }}</div>
           </div>
-          <div class="col-4">
+          <div class="col-3">
+            <label for="editSessionMinBookings" class="form-label">Min. Bookings</label>
+            <input id="editSessionMinBookings" v-model.number="form.min_bookings" type="number" min="0" class="form-control" :class="{ 'is-invalid': errors.min_bookings }" title="If a member's cancellation takes the session below this many bookings, the admins and trainer are emailed. 0 for no minimum." aria-label="Min bookings" @input="minBookingsFollowCost = false">
+            <div class="invalid-feedback">{{ errors.min_bookings }}</div>
+          </div>
+          <div class="col-3">
             <label for="editSessionBookingLimit" class="form-label">Max. Bookings</label>
             <div class="input-group">
               <div class="input-group-text">
@@ -124,6 +129,11 @@ import { useReturnPath } from '@/composables/useReturnPath'
 import { tryApi } from '@/stores/apiError'
 
 const SUGGESTED_TIMES = ['08:00', '08:30', '09:00', '09:30', '18:00', '18:30', '19:00', '19:30']
+// The minimum bookings a new session gets unless the user sets one: the same
+// defaults the server uses when none is sent
+function defaultMinBookings(cost: number | null): number {
+  return cost !== null && cost > 0 ? 3 : 0
+}
 
 const { goBack } = useReturnPath('/sessions.html')
 const query = useQueryState()
@@ -139,12 +149,15 @@ const form = reactive({
   cost: null as number | null,
   max_bookings_enabled: false,
   max_bookings: null as number | null,
+  min_bookings: defaultMinBookings(null) as number | null,
   notes: null as string | null,
   booking_deadline_hours: 0,
   booking_deadline_mins: 0
 })
 
 const outcome = ref<{ message: string; isError: boolean } | null>(null)
+// A new session's minimum follows its cost until the user enters one
+const minBookingsFollowCost = ref(true)
 const sessionTypes = ref<SessionType[]>([])
 const trainers = ref<UserSummary[]>([])
 const locations = ref<SessionLocation[]>([])
@@ -153,6 +166,16 @@ const selectedType = computed(() => sessionTypes.value.find((t) => t.id === form
 
 function isNonNegative(value: number | null): boolean {
   return value !== null && !Number.isNaN(value) && value >= 0
+}
+
+function minBookingsError(): string | null {
+  if (!isNonNegative(form.min_bookings) || !Number.isInteger(form.min_bookings)) {
+    return 'Min bookings must be a non-negative whole number'
+  }
+  if (form.max_bookings_enabled && isNonNegative(form.max_bookings) && form.min_bookings! > form.max_bookings!) {
+    return 'Min bookings cannot be more than max bookings'
+  }
+  return null
 }
 
 const errors = computed(() => ({
@@ -166,6 +189,7 @@ const errors = computed(() => ({
   duration_mins: isNonNegative(form.duration_mins) ? null : 'Duration must be positive',
   max_bookings:
     !form.max_bookings_enabled || isNonNegative(form.max_bookings) ? null : 'Max bookings must be a non-negative number if enabled',
+  min_bookings: minBookingsError(),
   cost: isNonNegative(form.cost) ? null : 'Cost must be a non-negative number'
 }))
 
@@ -208,6 +232,8 @@ function fillFrom(session: Session, keepId: boolean) {
   form.cost = session.cost
   form.max_bookings_enabled = session.max_booking_count !== null
   form.max_bookings = session.max_booking_count
+  form.min_bookings = session.min_booking_count
+  minBookingsFollowCost.value = false
   form.notes = session.notes
   form.booking_deadline_hours = Math.floor(session.booking_deadline_duration_mins / 60)
   form.booking_deadline_mins = session.booking_deadline_duration_mins % 60
@@ -245,6 +271,7 @@ function toRequest(): NewSession {
     trainer_id: form.trainer_id,
     cost: form.cost ?? 0,
     max_bookings: form.max_bookings_enabled ? form.max_bookings : null,
+    min_bookings: form.min_bookings ?? defaultMinBookings(form.cost),
     notes: form.notes,
     booking_deadline_mins: form.booking_deadline_hours * 60 + form.booking_deadline_mins
   }
@@ -291,6 +318,12 @@ async function loadReferenceData() {
 
 watch(form, () => {
   outcome.value = null
+})
+
+watch(() => form.cost, (cost) => {
+  if (minBookingsFollowCost.value) {
+    form.min_bookings = defaultMinBookings(cost)
+  }
 })
 
 void loadReferenceData().then(loadFromQuery)

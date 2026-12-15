@@ -94,6 +94,10 @@ CREATE TABLE IF NOT EXISTS session (
     booking_deadline_mins int8 DEFAULT 0
 );
 
+-- The fewest bookings a session should have; 0 means no minimum. The API
+-- gives a new session a default that depends on its cost (see sessions.rs).
+ALTER TABLE session ADD COLUMN IF NOT EXISTS min_booking_count int8 NOT NULL DEFAULT 0 CHECK (min_booking_count >= 0);
+
 CREATE TABLE IF NOT EXISTS booking (
     person_id bigint NOT NULL REFERENCES person ON DELETE CASCADE,
     session_id bigint NOT NULL REFERENCES session ON DELETE CASCADE,

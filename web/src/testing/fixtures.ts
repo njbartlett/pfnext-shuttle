@@ -58,6 +58,7 @@ export function makeSession(overrides: Partial<Session> = {}): Session {
     count_rating_2: 0,
     count_rating_1: 0,
     max_booking_count: null,
+    min_booking_count: 3,
     attended_count: null,
     notes: 'Bring water',
     cost: 0,

@@ -15,7 +15,7 @@ use std::ops::Sub;
 
 use crate::common::{parse_opt_date, to_internal_server_err};
 use crate::config::{AppEnv, Config};
-use crate::notifications::send_email;
+use crate::notifications::{send_admin_email, send_email};
 use crate::transaction_log::append_log;
 use crate::loginsession::{LoginSession, Roles};
 use crate::sessions::{SessionLocation, SessionType};
@@ -415,6 +415,7 @@ struct PersonSessionBookingDetails {
     session_location_name: Option<String>,
     booking_count: i64,
     max_booking_count: Option<i64>,
+    min_booking_count: i64,
 }
 
 impl Display for PersonSessionBookingDetails {
@@ -431,7 +432,7 @@ impl Display for PersonSessionBookingDetails {
 
 impl PersonSessionBookingDetails {
     async fn load<'e, E: PgExecutor<'e>>(executor: E, person_id: i64, session_id: i64) -> Result<PersonSessionBookingDetails, ApiError> {
-        query_as("SELECT p.id AS person_id, p.name AS person_name, p.email AS person_email, p.roles AS person_roles, p.credits AS person_credits, s.id AS session_id, s.trainer AS session_trainer_id, s.datetime, s.booking_deadline_mins, s.cost, st.name AS session_type_name, l.name AS session_location_name, s.max_booking_count,
+        query_as("SELECT p.id AS person_id, p.name AS person_name, p.email AS person_email, p.roles AS person_roles, p.credits AS person_credits, s.id AS session_id, s.trainer AS session_trainer_id, s.datetime, s.booking_deadline_mins, s.cost, st.name AS session_type_name, l.name AS session_location_name, s.max_booking_count, s.min_booking_count,
             (SELECT COUNT(*) FROM booking AS b WHERE b.session_id = $1) AS booking_count
             FROM person AS p, session as s
             JOIN session_type AS st ON s.session_type = st.id
@@ -545,9 +546,24 @@ async fn delete_booking(
     if !is_admin && person_booking_details.datetime.lt(&Utc::now()) {
         return Err(ApiError::new(Status::Forbidden, "Cannot cancel past booking.".to_string()));
     }
+    // Only a member cancelling their own booking for a future session can
+    // trigger a warning that the session has fallen below its minimum bookings
+    let check_min_bookings = person_id == login.uid
+        && person_booking_details.min_booking_count > 0
+        && person_booking_details.datetime.gt(&Utc::now());
+
     // Lock the person first, in the same order as booking does, so the two cannot deadlock
     let mut tx = pool.begin().await.map_err(to_internal_server_err)?;
     lock_person(&mut tx, person_id).await?;
+    if check_min_bookings {
+        // Serialise cancellations for the session, so that exactly one of them
+        // sees the booking count fall below the minimum
+        query("SELECT id FROM session WHERE id = $1 FOR NO KEY UPDATE")
+            .bind(session_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(to_internal_server_err)?;
+    }
     let booking_deleted: SessionBooking = query_as("DELETE FROM booking WHERE person_id = $1 AND session_id = $2 RETURNING person_id, session_id, credits_used")
         .bind(person_id)
         .bind(session_id)
@@ -555,6 +571,8 @@ async fn delete_booking(
         .await
         .map_err(|e| ApiError::new(Status::InternalServerError, e.to_string()))?
         .ok_or(ApiError::new(Status::NotFound, format!("No booking found with person_id={} and session_id={}.", person_id, session_id)))?;
+    let fell_below_min_bookings = check_min_bookings
+        && count_session_bookings(&mut *tx, session_id).await? == person_booking_details.min_booking_count - 1;
 
     // Restore the credits used for this booking
     let credits_refund = booking_deleted.credits_used.unwrap_or(0);
@@ -575,8 +593,72 @@ async fn delete_booking(
         let _ = promote_from_waitlist(pool, config, app_env, session_id).await
             .inspect_err(|e| error!("Failed to promote waitlisted booking(s): {}/{}", e.0, e.1));
     };
-    
+
+    // Warn if the session is now below its minimum, unless a promotion from
+    // the waitlist has filled the space again
+    if fell_below_min_bookings {
+        let _ = warn_below_min_bookings(pool, config, app_env, &log_record).await
+            .inspect_err(|e| error!("Failed to send minimum bookings warning for session id {}: {}/{}", session_id, e.0, e.1));
+    }
+
     Ok(Json(booking_deleted))
+}
+
+async fn count_session_bookings<'e, E: PgExecutor<'e>>(executor: E, session_id: i64) -> Result<i64, ApiError> {
+    query_scalar("SELECT COUNT(*) FROM booking WHERE session_id = $1")
+        .bind(session_id)
+        .fetch_one(executor)
+        .await
+        .map_err(to_internal_server_err)
+}
+
+/// Emails the admins and the session's trainer that a member's cancellation
+/// has left the session with fewer bookings than its minimum, if it still has
+async fn warn_below_min_bookings(
+    pool: &PgPool,
+    config: &Config,
+    app_env: &AppEnv,
+    cancelled: &PersonSessionBookingDetails
+) -> Result<(), ApiError> {
+    let booking_count = count_session_bookings(pool, cancelled.session_id).await?;
+    if booking_count >= cancelled.min_booking_count {
+        info!("Session id {} is back up to its minimum of {} bookings; no warning sent", cancelled.session_id, cancelled.min_booking_count);
+        return Ok(());
+    }
+    let trainer: Option<(String, String)> = match cancelled.session_trainer_id {
+        Some(trainer_id) => query_as("SELECT name, email FROM person WHERE id = $1")
+            .bind(trainer_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(to_internal_server_err)?,
+        None => None
+    };
+
+    let timezone = config.get_timezone().map_err(|e| ApiError::new(Status::InternalServerError, e.to_string()))?;
+    let local_datetime = cancelled.datetime.with_timezone(&timezone);
+    let date = local_datetime.format("%A %-d %B %Y").to_string();
+    let time = local_datetime.format("%H:%M").to_string();
+    let subject = format!("Warning: {} session on {} at {} is below its minimum bookings", cancelled.session_type_name, date, time);
+    let text = format!(include_str!("min_bookings_warning_email.txt"),
+        cancelled.person_name,
+        cancelled.session_type_name,
+        cancelled.session_location_name.as_deref().unwrap_or("N/A"),
+        date,
+        time,
+        trainer.as_ref().map_or("None", |(name, _)| name.as_str()),
+        booking_count,
+        cancelled.min_booking_count,
+        format!("{}/attendance.html?id={}", config.site_url, cancelled.session_id)
+    );
+
+    info!("Session id {} has {} booking(s), below its minimum of {}; sending warning", cancelled.session_id, booking_count, cancelled.min_booking_count);
+    let _ = send_admin_email(config, app_env, &subject, &text)
+        .inspect_err(|e| error!("Failed to send minimum bookings warning to admins: {}", e));
+    if let Some((trainer_name, trainer_email)) = &trainer {
+        let _ = send_email(config, app_env, trainer_name, trainer_email, &subject, &text)
+            .inspect_err(|e| error!("Failed to send minimum bookings warning to trainer: {}", e));
+    }
+    Ok(())
 }
 
 async fn promote_from_waitlist(
@@ -2063,6 +2145,118 @@ mod tests {
         assert_eq!("We were unable to confirm your booking.".to_string(), notification_emails.get(0).unwrap().1);
         assert_eq!("user3@example.com".to_string(), notification_emails.get(1).unwrap().0);
         assert_eq!("The wait is over, your session booking has been confirmed!".to_string(), notification_emails.get(1).unwrap().1);
+    }
+
+    /// A paid session with a minimum of 3 bookings, trained by Trainer, and
+    /// `booked` members already booked onto it. Returns the
+    /// session id and the booked members' ids.
+    async fn create_session_with_bookings(pool: &PgPool, trainer_id: i64, booked: usize, max_bookings: Option<i64>) -> (i64, Vec<i64>) {
+        let session_time = "2026-12-16T09:00:00Z".parse::<DateTime<FixedOffset>>().unwrap();
+        set_timestamp_rfc3339("2026-12-15T12:00:00Z");
+        let session_id = create_session_max_bookings(pool, &session_time, trainer_id, "HIIT", "Oak Hill Park", max_bookings).await;
+        query("UPDATE session SET min_booking_count = 3 WHERE id = $1").bind(session_id).execute(pool).await.unwrap();
+        let mut members = Vec::new();
+        for i in 1..=booked {
+            let member_id = create_person(pool, &format!("Member{i}"), &format!("member{i}@example.com"), "member", 0).await;
+            create_booking(pool, member_id, session_id, None).await;
+            members.push(member_id);
+        }
+        (session_id, members)
+    }
+
+    async fn cancel(pool: &PgPool, login: LoginSession, person_id: i64, session_id: i64) {
+        delete_booking(State::from(pool), State::from(&Config::load().unwrap()), State::from(&AppEnv::default()), login, person_id, session_id).await.unwrap();
+    }
+
+    #[sqlx::test(fixtures("../schema.sql"))]
+    async fn cancel_own_booking_below_min_bookings_warns_admins_and_trainer(pool: PgPool) {
+        let trainer_id = create_person(&pool, "Trainer", "trainer@example.org", "trainer", 0).await;
+        let (session_id, members) = create_session_with_bookings(&pool, trainer_id, 3, None).await;
+
+        cancel(&pool, create_login(members[0], "Member1", "member"), members[0], session_id).await;
+
+        let config = Config::load().unwrap();
+        let subject = "Warning: HIIT session on Wednesday 16 December 2026 at 09:00 is below its minimum bookings".to_string();
+        let text = format!("Member1 has cancelled their booking for the HIIT session at Oak Hill Park on Wednesday 16 December 2026 at 09:00.\n\n\
+            Trainer: Trainer\n\n\
+            The session now has 2 booking(s), which is below its minimum of 3.\n\n\
+            See who is booked: {}/attendance.html?id={}", config.site_url, session_id);
+        assert_eq!(vec![
+            (config.email_admin_notifications.join(", "), subject.clone(), text.clone()),
+            ("trainer@example.org".to_string(), subject, text),
+        ], notifications::get_sent_messages());
+
+        // Falling further below the minimum does not warn again
+        cancel(&pool, create_login(members[1], "Member2", "member"), members[1], session_id).await;
+        assert_eq!(2, notifications::get_sent_messages().len());
+    }
+
+    #[sqlx::test(fixtures("../schema.sql"))]
+    async fn cancel_own_booking_min_bookings_still_met_no_warning(pool: PgPool) {
+        let trainer_id = create_person(&pool, "Trainer", "trainer@example.org", "trainer", 0).await;
+        let (session_id, members) = create_session_with_bookings(&pool, trainer_id, 4, None).await;
+
+        cancel(&pool, create_login(members[0], "Member1", "member"), members[0], session_id).await;
+        assert_eq!(3, count_bookings(&pool).await);
+        assert!(notifications::get_sent_messages().is_empty());
+    }
+
+    #[sqlx::test(fixtures("../schema.sql"))]
+    async fn cancel_own_booking_min_bookings_never_met_no_warning(pool: PgPool) {
+        let trainer_id = create_person(&pool, "Trainer", "trainer@example.org", "trainer", 0).await;
+        let (session_id, members) = create_session_with_bookings(&pool, trainer_id, 2, None).await;
+
+        cancel(&pool, create_login(members[0], "Member1", "member"), members[0], session_id).await;
+        assert!(notifications::get_sent_messages().is_empty());
+    }
+
+    #[sqlx::test(fixtures("../schema.sql"))]
+    async fn admin_or_trainer_cancels_member_below_min_bookings_no_warning(pool: PgPool) {
+        let admin_id = create_person(&pool, "Admin", "admin@example.com", "admin", 0).await;
+        let trainer_id = create_person(&pool, "Trainer", "trainer@example.org", "trainer", 0).await;
+        let (session_id, members) = create_session_with_bookings(&pool, trainer_id, 4, None).await;
+
+        cancel(&pool, create_login(trainer_id, "Trainer", "trainer"), members[0], session_id).await;
+        cancel(&pool, create_login(admin_id, "Admin", "admin"), members[1], session_id).await;
+        assert_eq!(2, count_bookings(&pool).await);
+        assert!(notifications::get_sent_messages().is_empty());
+    }
+
+    #[sqlx::test(fixtures("../schema.sql"))]
+    async fn cancel_own_booking_free_session_below_min_bookings_warns(pool: PgPool) {
+        let trainer_id = create_person(&pool, "Trainer", "trainer@example.org", "trainer", 0).await;
+        let (session_id, members) = create_session_with_bookings(&pool, trainer_id, 3, None).await;
+        query("UPDATE session SET cost = 0 WHERE id = $1").bind(session_id).execute(&pool).await.unwrap();
+
+        cancel(&pool, create_login(members[0], "Member1", "member"), members[0], session_id).await;
+        let recipients: Vec<String> = notifications::get_sent_messages().into_iter().map(|m| m.0).collect();
+        assert_eq!(vec![Config::load().unwrap().email_admin_notifications.join(", "), "trainer@example.org".to_string()], recipients);
+    }
+
+    #[sqlx::test(fixtures("../schema.sql"))]
+    async fn cancel_own_booking_no_minimum_no_warning(pool: PgPool) {
+        let trainer_id = create_person(&pool, "Trainer", "trainer@example.org", "trainer", 0).await;
+        let (session_id, members) = create_session_with_bookings(&pool, trainer_id, 1, None).await;
+        query("UPDATE session SET min_booking_count = 0 WHERE id = $1").bind(session_id).execute(&pool).await.unwrap();
+
+        cancel(&pool, create_login(members[0], "Member1", "member"), members[0], session_id).await;
+        assert!(notifications::get_sent_messages().is_empty());
+    }
+
+    #[sqlx::test(fixtures("../schema.sql"))]
+    async fn cancel_own_booking_space_filled_from_waitlist_no_warning(pool: PgPool) {
+        let trainer_id = create_person(&pool, "Trainer", "trainer@example.org", "trainer", 0).await;
+        let (session_id, members) = create_session_with_bookings(&pool, trainer_id, 3, Some(3)).await;
+        let waiting_id = create_person(&pool, "Waiting", "waiting@example.com", "member", 0).await;
+        add_waitlist(State::from(&pool), create_login(waiting_id, "Waiting", "member"), Json(WaitlistEntry { person_id: waiting_id, session_id })).await.unwrap();
+
+        cancel(&pool, create_login(members[0], "Member1", "member"), members[0], session_id).await;
+
+        // The waiting member took the space, so the session still has its minimum
+        assert_eq!(3, count_bookings(&pool).await);
+        let notification_emails = notifications::get_sent_messages();
+        assert_eq!(1, notification_emails.len());
+        assert_eq!("waiting@example.com", notification_emails[0].0);
     }
 
     #[sqlx::test(fixtures("../schema.sql"))]

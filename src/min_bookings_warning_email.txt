@@ -1,0 +1,7 @@
+{} has cancelled their booking for the {} session at {} on {} at {}.
+
+Trainer: {}
+
+The session now has {} booking(s), which is below its minimum of {}.
+
+See who is booked: {}

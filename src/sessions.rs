@@ -83,6 +83,7 @@ struct SessionFullRecord {
     count_rating_2: i64,
     count_rating_1: i64,
     max_booking_count: Option<i64>,
+    min_booking_count: i64,
     attended_count: Option<i64>,
     notes: Option<String>,
     cost: i16,
@@ -148,6 +149,7 @@ impl FromRow<'_, PgRow> for SessionFullRecord {
             avg_rating: row.try_get("avg_rating")?,
             count_rating_all, count_rating_5, count_rating_4, count_rating_3, count_rating_2, count_rating_1,
             max_booking_count: row.try_get("max_booking_count").ok(),
+            min_booking_count: row.try_get("min_booking_count")?,
             attended_count: row.try_get("attended_count").ok(),
             notes: row.try_get("notes").ok(),
             cost: row.try_get("cost")?,
@@ -165,13 +167,38 @@ struct NewSession {
     location_id: Option<i32>,
     trainer_id: Option<i64>,
     max_bookings: Option<i64>,
+    /// The fewest bookings the session should have. Optional so that older
+    /// clients can leave it out: a new session then gets the default for its
+    /// cost (NewSession::min_bookings_or_default) and an updated one keeps its
+    /// current minimum.
+    #[serde(default)]
+    min_bookings: Option<i64>,
     notes: Option<String>,
     cost: i16,
     booking_deadline_mins: i64
 }
 
+/// The minimum number of bookings for a new paid session that does not give one
+const DEFAULT_MIN_BOOKINGS_PAID: i64 = 3;
+/// The minimum number of bookings for a new free session that does not give one
+const DEFAULT_MIN_BOOKINGS_FREE: i64 = 0;
+
 impl NewSession {
+    fn min_bookings_or_default(&self) -> i64 {
+        self.min_bookings.unwrap_or(if self.cost > 0 { DEFAULT_MIN_BOOKINGS_PAID } else { DEFAULT_MIN_BOOKINGS_FREE })
+    }
+
     async fn validate(self: &Self, pool: &PgPool) -> Result<(), String> {
+        if let Some(min_bookings) = self.min_bookings {
+            if min_bookings < 0 {
+                return Err("Minimum bookings must not be negative.".to_string());
+            }
+            if let Some(max_bookings) = self.max_bookings {
+                if min_bookings > max_bookings {
+                    return Err(format!("Minimum bookings ({min_bookings}) cannot be more than maximum bookings ({max_bookings})."));
+                }
+            }
+        }
         if self.trainer_id.is_none() {
             let session_type: SessionType = SessionType::find_by_id(pool, self.session_type_id)
                 .await?
@@ -255,7 +282,7 @@ fn build_session_query(
         t.id AS session_type_id, t.name AS session_type_name, t.requires_trainer AS session_type_requires_trainer, t.cost AS session_type_cost, t.deprecated AS session_type_deprecated,
         loc.id AS location_id, loc.name AS location_name, loc.address AS location_address, loc.url AS location_url,
         trainer.id AS trainer_id, trainer.name AS trainer_name, trainer.email AS trainer_email, trainer.url AS trainer_url,
-        (SELECT COUNT(*) FROM booking WHERE booking.session_id = s.id) AS booking_count, s.max_booking_count AS max_booking_count,
+        (SELECT COUNT(*) FROM booking WHERE booking.session_id = s.id) AS booking_count, s.max_booking_count AS max_booking_count, s.min_booking_count,
         (SELECT CAST(AVG(rating) AS FLOAT8) FROM booking WHERE booking.session_id = s.id) AS avg_rating,
         (SELECT COUNT(*) FROM booking WHERE booking.session_id = s.id AND rating = 5) AS count_rating_5,
         (SELECT COUNT(*) FROM booking WHERE booking.session_id = s.id AND rating = 4) AS count_rating_4,
@@ -334,7 +361,7 @@ async fn create_session(
         .await
         .map_err(|e| ApiError::new(Status::BadRequest, e.to_string()))?;
 
-    let id_row = query("INSERT INTO session (datetime, duration_mins, session_type, location, trainer, max_booking_count, notes, cost, booking_deadline_mins) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id")
+    let id_row = query("INSERT INTO session (datetime, duration_mins, session_type, location, trainer, max_booking_count, notes, cost, booking_deadline_mins, min_booking_count) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id")
         .bind(&new_session.datetime)
         .bind(&new_session.duration_mins)
         .bind(&new_session.session_type_id)
@@ -344,6 +371,7 @@ async fn create_session(
         .bind(&new_session.notes)
         .bind(&new_session.cost)
         .bind(&new_session.booking_deadline_mins)
+        .bind(new_session.min_bookings_or_default())
         .fetch_optional(pool.inner())
         .await
         .map_err(|e| ApiError::new(Status::InternalServerError, e.to_string()))?
@@ -388,7 +416,7 @@ async fn create_sessions_batch(
         .map_err(|e| ApiError::new(Status::InternalServerError, e.to_string()))?;
     let mut ids: Vec<i64> = Vec::with_capacity(new_sessions.len());
     for (index, new_session) in new_sessions.iter().enumerate() {
-        let id = query_scalar("INSERT INTO session (datetime, duration_mins, session_type, location, trainer, max_booking_count, notes, cost, booking_deadline_mins) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id")
+        let id = query_scalar("INSERT INTO session (datetime, duration_mins, session_type, location, trainer, max_booking_count, notes, cost, booking_deadline_mins, min_booking_count) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id")
             .bind(&new_session.datetime)
             .bind(&new_session.duration_mins)
             .bind(&new_session.session_type_id)
@@ -398,6 +426,7 @@ async fn create_sessions_batch(
             .bind(&new_session.notes)
             .bind(&new_session.cost)
             .bind(&new_session.booking_deadline_mins)
+            .bind(new_session.min_bookings_or_default())
             .fetch_one(&mut *tx)
             .await
             .map_err(|e| ApiError::new(Status::InternalServerError, format!("Row {}: {}", index + 1, e)))?;
@@ -500,6 +529,11 @@ async fn update_session(
     qb.push(", max_booking_count = ");
     qb.push_bind(new_session.max_bookings);
 
+    if let Some(min_bookings) = new_session.min_bookings {
+        qb.push(", min_booking_count = ");
+        qb.push_bind(min_bookings);
+    }
+
     qb.push(", cost = ");
     qb.push_bind(new_session.cost);
 
@@ -568,7 +602,7 @@ mod tests {
     use rocket::serde::json::Json;
     use rocket::State;
     use sqlx::{query, query_as, query_scalar, PgPool, Postgres};
-    use crate::{loginsession::{LoginSession, Roles}, sessions::{create_sessions_batch, delete_session, list_sessions, NewSession, SessionFullRecord}, users::UserLoginRecord};
+    use crate::{loginsession::{LoginSession, Roles}, sessions::{create_session, create_sessions_batch, delete_session, list_sessions, update_session, NewSession, SessionFullRecord, DEFAULT_MIN_BOOKINGS_FREE, DEFAULT_MIN_BOOKINGS_PAID}, users::UserLoginRecord};
 
     #[sqlx::test(fixtures("../schema.sql"))]
     async fn browse_sessions_not_logged_in(pool: PgPool) {
@@ -797,6 +831,70 @@ mod tests {
         assert_eq!(0, count);
     }
 
+    #[sqlx::test(fixtures("../schema.sql", "fixtures/users.sql"))]
+    async fn min_bookings_default_and_update(pool: PgPool) {
+        let trainer = UserLoginRecord::load_by_email(&pool, "user1@example.com").await.unwrap().unwrap();
+        let login = || create_login(trainer.id, &trainer.name, "admin");
+        let min_bookings = |id: i64| {
+            let pool = pool.clone();
+            async move { query_scalar::<_, i64>("SELECT min_booking_count FROM session WHERE id = $1").bind(id).fetch_one(&pool).await.unwrap() }
+        };
+
+        // Left out, a new session gets the default minimum for its cost
+        let last_id = || {
+            let pool = pool.clone();
+            async move { query_scalar::<_, i64>("SELECT MAX(id) FROM session").fetch_one(&pool).await.unwrap() }
+        };
+        create_session(State::from(&pool), login(), Json(new_session_row("2025-06-01T08:00:00Z", 1, Some(trainer.id)))).await.unwrap();
+        assert_eq!(DEFAULT_MIN_BOOKINGS_PAID, min_bookings(last_id().await).await);
+        create_sessions_batch(State::from(&pool), login(), Json(vec![
+            new_session_row("2025-06-02T08:00:00Z", 1, Some(trainer.id)),
+            NewSession { cost: 0, ..new_session_row("2025-06-02T09:00:00Z", 1, Some(trainer.id)) },
+        ])).await.unwrap();
+        let last = last_id().await;
+        assert_eq!(DEFAULT_MIN_BOOKINGS_PAID, min_bookings(last - 1).await);
+        assert_eq!(DEFAULT_MIN_BOOKINGS_FREE, min_bookings(last).await);
+        create_session(State::from(&pool), login(), Json(NewSession { cost: 0, ..new_session_row("2025-06-02T10:00:00Z", 1, Some(trainer.id)) })).await.unwrap();
+        assert_eq!(DEFAULT_MIN_BOOKINGS_FREE, min_bookings(last_id().await).await);
+
+        // Given, it is used
+        create_session(State::from(&pool), login(), Json(NewSession { min_bookings: Some(5), ..new_session_row("2025-06-03T08:00:00Z", 1, Some(trainer.id)) })).await.unwrap();
+        let given_id = last_id().await;
+        assert_eq!(5, min_bookings(given_id).await);
+
+        // An update that leaves it out keeps the current minimum; one that gives it changes it
+        update_session(State::from(&pool), login(), given_id, Json(new_session_row("2025-06-03T09:00:00Z", 1, Some(trainer.id)))).await.unwrap();
+        assert_eq!(5, min_bookings(given_id).await);
+        update_session(State::from(&pool), login(), given_id, Json(NewSession { min_bookings: Some(0), ..new_session_row("2025-06-03T09:00:00Z", 1, Some(trainer.id)) })).await.unwrap();
+        assert_eq!(0, min_bookings(given_id).await);
+
+        // The session listing includes it
+        let listed = list_sessions(State::from(&pool), Some(login()), None, None, None, false).await.unwrap().0;
+        assert_eq!(vec![3, 3, 0, 0, 0], listed.iter().map(|s| s.min_booking_count).collect::<Vec<_>>());
+    }
+
+    #[sqlx::test(fixtures("../schema.sql", "fixtures/users.sql"))]
+    async fn min_bookings_validation(pool: PgPool) {
+        let trainer = UserLoginRecord::load_by_email(&pool, "user1@example.com").await.unwrap().unwrap();
+        let login = || create_login(trainer.id, &trainer.name, "admin");
+        let row = || new_session_row("2025-06-01T08:00:00Z", 1, Some(trainer.id));
+
+        let err = create_session(State::from(&pool), login(), Json(NewSession { min_bookings: Some(-1), ..row() })).await.unwrap_err();
+        assert_eq!(Status::BadRequest, err.0);
+        let err = create_session(State::from(&pool), login(), Json(NewSession { min_bookings: Some(4), max_bookings: Some(3), ..row() })).await.unwrap_err();
+        assert_eq!(Status::BadRequest, err.0);
+        assert_eq!("Minimum bookings (4) cannot be more than maximum bookings (3).", err.1.message);
+        create_session(State::from(&pool), login(), Json(NewSession { min_bookings: Some(3), max_bookings: Some(3), ..row() })).await.unwrap();
+    }
+
+    #[test]
+    fn min_bookings_optional_in_request() {
+        let json = r#"{"datetime": "2025-06-01T08:00:00Z", "duration_mins": 60, "session_type_id": 1, "location_id": null,
+            "trainer_id": null, "max_bookings": null, "notes": null, "cost": 1, "booking_deadline_mins": 0}"#;
+        let parsed: NewSession = rocket::serde::json::serde_json::from_str(json).unwrap();
+        assert_eq!(None, parsed.min_bookings);
+    }
+
     fn new_session_row(datetime: &str, session_type_id: i32, trainer_id: Option<i64>) -> NewSession {
         NewSession {
             datetime: datetime.parse().unwrap(),
@@ -805,6 +903,7 @@ mod tests {
             location_id: None,
             trainer_id,
             max_bookings: None,
+            min_bookings: None,
             notes: None,
             cost: 1,
             booking_deadline_mins: 0

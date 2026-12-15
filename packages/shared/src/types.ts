@@ -65,6 +65,8 @@ export interface Session {
   count_rating_2: number
   count_rating_1: number
   max_booking_count: number | null
+  /** The fewest bookings the session should have; 0 means no minimum */
+  min_booking_count: number
   attended_count: number | null
   notes: string | null
   cost: number
@@ -79,6 +81,8 @@ export interface NewSession {
   location_id: number | null
   trainer_id: number | null
   max_bookings: number | null
+  /** Left out, a new session gets the default minimum for its cost (3 if paid, 0 if free) and an updated one keeps its own */
+  min_bookings?: number
   notes: string | null
   cost: number
   booking_deadline_mins: number
