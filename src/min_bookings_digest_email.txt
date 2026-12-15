@@ -1,0 +1,3 @@
+These sessions from {} have fewer bookings than their minimum:
+
+{}

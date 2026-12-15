@@ -2,8 +2,10 @@
 #[macro_use]
 extern crate rocket;
 
+use std::env;
 use std::fs::read_to_string;
 use std::path::Path;
+use std::process::ExitCode;
 
 use dotenvy::dotenv;
 
@@ -33,6 +35,7 @@ mod geoip;
 mod transaction_log;
 mod unauthorized_log;
 mod loginsession;
+mod min_bookings_job;
 mod mock_chrono;
 mod notifications;
 mod polls;
@@ -72,12 +75,32 @@ fn api_notfound(_: &Request) -> ApiError {
     ApiError::new(Status::NotFound, "not found".to_string())
 }
 
-#[launch]
-async fn launch() -> Rocket<Build> {
+/// With no arguments, runs the server. `pfnext check-min-bookings` instead
+/// runs the scheduled minimum bookings check and exits (min_bookings_job.rs).
+#[rocket::main]
+async fn main() -> ExitCode {
     dotenv().ok();
     env_logger::init();
     notifications::install_crypto_provider();
 
+    let args: Vec<String> = env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        None => match build_rocket().await.launch().await {
+            Ok(_) => ExitCode::SUCCESS,
+            Err(e) => {
+                error!("Server failed: {}", e);
+                ExitCode::FAILURE
+            }
+        },
+        Some(min_bookings_job::COMMAND) => min_bookings_job::main(&args[1..]).await,
+        Some(other) => {
+            eprintln!("Unknown command: {other}\nUsage: pfnext [{}]", min_bookings_job::COMMAND);
+            ExitCode::from(2)
+        }
+    }
+}
+
+async fn build_rocket() -> Rocket<Build> {
     // Load config
     let config = Config::load().expect("Failed to load config properties");
     info!("Loaded configuration: {:?}", config);

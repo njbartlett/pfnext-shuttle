@@ -117,6 +117,21 @@ impl AppEnv {
             _rocket_secret_key: field_from_env("ROCKET_SECRET_KEY")?,
         })
     }
+
+    /// The environment for a scheduled job, which needs only the database and
+    /// email settings; the server's other secrets are left empty
+    pub(crate) fn new_for_job_from_env() -> Result<AppEnv, String> {
+        Ok(Self {
+            database_url: field_from_env("DATABASE_URL")?,
+            access_token_key: String::new(),
+            refresh_token_key: String::new(),
+            smtp_username: field_from_env("SMTP_USERNAME")?,
+            smtp_password: field_from_env("SMTP_PASSWORD")?,
+            cookie_secure: true,
+            cors_allowed: String::new(),
+            _rocket_secret_key: String::new(),
+        })
+    }
 }
 #[cfg(test)]
 impl Default for AppEnv {

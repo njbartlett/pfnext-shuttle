@@ -45,7 +45,7 @@ The repository is called `pfnext-shuttle` because the project started on
 
 | Module | Responsibility |
 |---|---|
-| `main.rs` | Startup: config, DB pool, schema import, CORS, route mounting |
+| `main.rs` | Startup: config, DB pool, schema import, CORS, route mounting. Also dispatches to the scheduled job below |
 | `config.rs` | `Config.toml` (non-secret settings) and `AppEnv` (secrets from the environment) |
 | `loginsession.rs` | Login, logout, session cookies (website) and bearer tokens (mobile), roles |
 | `users.rs` | Registration, profiles, password reset, member admin |
@@ -57,6 +57,7 @@ The repository is called `pfnext-shuttle` because the project started on
 | `notifications.rs` | Sending email over SMTP. Email bodies are the `src/*_email.txt` templates |
 | `transaction_log.rs`, `unauthorized_log.rs` | Audit and security logging |
 | `backup.rs` | `GET /api/backup`, a JSON dump of the core tables (admin only) |
+| `min_bookings_job.rs` | `pfnext check-min-bookings`, the scheduled check for sessions short of their minimum bookings |
 | `s3.rs` | Object storage (DigitalOcean Spaces) |
 | `templates.rs` | Static file serving and the SPA fallback |
 | `testcommon.rs`, `mock_chrono.rs`, `fixtures/` | Test helpers and SQL fixtures |
@@ -201,6 +202,63 @@ built from `audit.Dockerfile`, and the job needs the same `SMTP_USERNAME` and
 ```sh
 docker build -f audit.Dockerfile -t pfnext-audit . && docker run --rm pfnext-audit --dry-run
 ```
+
+## Minimum bookings check
+
+Every session has a minimum number of bookings (`session.min_booking_count`,
+0 for none). Twice a day, at 09:00 and 21:00 London time, a scheduled App
+Platform job runs the server binary as `pfnext check-min-bookings`. The job
+emails the admins (`email_admin_notifications`) one digest of all the sessions
+with fewer bookings than their minimum, and each trainer one email listing
+their own. If no session is short, it sends nothing.
+
+A run checks sessions from the start of the hour it runs in, London time, up
+to a cut-off that depends on whether it runs before or after noon:
+
+| Run starts | Checks sessions starting |
+|---|---|
+| Before 12:00 | From the start of the hour until midnight the same day |
+| From 12:00 | From the start of the hour until 12:00 the next day |
+
+With runs at 09:00 and 21:00, the 09:00 run checks 09:00 to midnight and the
+21:00 run checks 21:00 to 12:00 the next day. A session between 21:00 and 12:00
+is therefore reported by both runs, and one between 12:00 and 21:00 by the
+09:00 run only.
+
+You can move the runs without changing the code, as long as there is one in
+each half of the day. A morning run always checks from before noon, where the
+previous run stopped. A later run always checks from before midnight. So no
+session is missed, however early or late a run starts, including across clock
+changes. A run that starts late enough to cross noon or midnight still checks
+from the hour it starts, so sessions between the usual time and the actual
+start are not reported.
+
+The job is a component of the same app, built from the same `Dockerfile`:
+
+```yaml
+jobs:
+- name: check-min-bookings
+  kind: SCHEDULED
+  dockerfile_path: Dockerfile
+  # Overrides the image's entrypoint, so it must name the binary
+  run_command: /app/pfnext check-min-bookings
+  schedule:
+    cron: "0 9,21 * * *"
+    time_zone: Europe/London
+  # Needs only these: DATABASE_URL, SMTP_USERNAME, SMTP_PASSWORD
+```
+
+It exits with a non-zero status if it cannot check the sessions or any email
+fails to send, so App Platform shows the run as failed. To see what it would
+send without sending anything (only `DATABASE_URL` is needed):
+
+```sh
+cargo run -- check-min-bookings --dry-run
+```
+
+Separately, when a member cancels their own booking and that takes a future
+session from its minimum to below it, the server emails the admins and the
+trainer straight away.
 
 ## Mobile app (experimental)
 

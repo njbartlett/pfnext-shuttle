@@ -47,13 +47,29 @@ pub fn send_admin_email(
     subject: &str,
     text: &str
 ) -> Result<(), mail_send::Error> {
-    let mb = MessageBuilder::new()
+    let mb = build_admin_message(config, subject, text);
+    internal_send_email_fire_forget(mb, config, app_env)
+}
+
+/// Like send_admin_email, but returns only once the message has been sent,
+/// for callers such as scheduled jobs that exit straight afterwards
+pub async fn send_admin_email_async(
+    config: &Config,
+    app_env: &AppEnv,
+    subject: &str,
+    text: &str
+) -> Result<(), mail_send::Error> {
+    let mb = build_admin_message(config, subject, text);
+    internal_send_email_async(mb, config, app_env).await
+}
+
+fn build_admin_message<'a>(config: &'a Config, subject: &'a str, text: &'a str) -> MessageBuilder<'a> {
+    MessageBuilder::new()
         .from(Address::new_address(Some(&config.email_sender_name), &config.email_sender_address))
         .reply_to(Address::new_address(Some(&config.email_replyto_name), &config.email_replyto_address))
         .to(config.email_admin_notifications.iter().map(|s| s.as_str()).collect::<Vec<&str>>())
         .subject(subject)
-        .text_body(text);
-    internal_send_email_fire_forget(mb, config, app_env)
+        .text_body(text)
 }
 
 fn build_message<'a>(

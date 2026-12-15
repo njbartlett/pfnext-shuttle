@@ -1,0 +1,5 @@
+Dear {},
+
+These sessions of yours from {} have fewer bookings than their minimum:
+
+{}
