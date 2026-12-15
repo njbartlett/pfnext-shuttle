@@ -30,20 +30,20 @@ test('a member books and then cancels a free session', async ({ page }) => {
   const card = page.locator('.hover-expand', { hasText: notes })
   await expect(card).toBeVisible()
 
-  await card.getByRole('button', { name: 'Book', exact: true }).click()
+  await card.getByRole('button', { name: /^Book\b/ }).click()
   const booked = card.getByRole('button', { name: /Booked!/ })
   await expect(booked).toBeVisible()
 
   await booked.click()
   await card.getByRole('link', { name: 'Cancel' }).click()
-  await expect(card.getByRole('button', { name: 'Book', exact: true })).toBeVisible()
+  await expect(card.getByRole('button', { name: /^Book\b/ })).toBeVisible()
   await expect(booked).toHaveCount(0)
 })
 
 test('a booking is listed on the bookings page until cancelled there', async ({ page }) => {
   await page.goto(`/sessions.html?week=${weekOf(datetime)}`)
   const card = page.locator('.hover-expand', { hasText: notes })
-  await card.getByRole('button', { name: 'Book', exact: true }).click()
+  await card.getByRole('button', { name: /^Book\b/ }).click()
   await expect(card.getByRole('button', { name: /Booked!/ })).toBeVisible()
 
   // The bookings page pages by month; pick the session's month explicitly

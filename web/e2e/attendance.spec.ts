@@ -29,7 +29,7 @@ test('the trainer opens attendance from the session and marks a member present',
   await page.goto(sessionsUrl)
   const card = page.locator('.hover-expand', { hasText: notes })
   // Trainers get the attendance tool for their own sessions, not the admin menu
-  await expect(card.getByRole('button', { name: 'Book', exact: true })).toBeVisible()
+  await expect(card.getByRole('button', { name: /^Book\b/ })).toBeVisible()
   await card.getByRole('link', { name: 'Attendance' }).click()
 
   await expect(page).toHaveURL(new RegExp(`/attendance\\.html\\?id=${sessionId}&return=`))

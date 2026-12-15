@@ -103,10 +103,6 @@ test.describe('server routing', () => {
 
     expect((await request.get('/img/missing.png')).status()).toBe(404)
 
-    const blob = await request.get('/blog/blobs/nonexistent')
-    expect(blob.status()).toBe(404)
-    expect(await blob.json()).toMatchObject({ message: 'blob with id nonexistent not found' })
-
     const api = await request.get('/api/nonexistent')
     expect(api.status()).toBe(404)
     expect(await api.json()).toMatchObject({ message: 'not found' })

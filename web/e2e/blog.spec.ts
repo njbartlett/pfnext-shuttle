@@ -81,7 +81,8 @@ test('the admin writes, publishes, reads and deletes a post', async ({ page, req
   await expect(dialog).toContainText('Are you sure you want to delete this Post?')
   await dialog.getByRole('button', { name: 'Delete' }).click()
 
-  await expect(page).toHaveURL(/\/blog\/index\.html\?mode=allposts$/)
-  await expect(page.getByText('Showing all published and unpublished posts.')).toBeVisible()
+  // Editors land on Manage Posts, which lists drafts too
+  await expect(page).toHaveURL(/\/blog\/admin\.html$/)
+  await expect(page.getByRole('heading', { name: 'All Posts' })).toBeVisible()
   await expect(page.getByRole('link', { name: title })).toHaveCount(0)
 })

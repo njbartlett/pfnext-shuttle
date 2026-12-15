@@ -110,7 +110,7 @@ async function confirmedDelete() {
     return true
   })
   if (done) {
-    void router.push({ name: 'blog', query: { mode: 'allposts' } })
+    void router.push({ name: 'blog_admin' })
   }
 }
 
