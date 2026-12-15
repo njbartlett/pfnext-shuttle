@@ -5,7 +5,7 @@ extern crate rocket;
 use std::fs::read_to_string;
 use std::path::Path;
 
-use dotenv::dotenv;
+use dotenvy::dotenv;
 
 use log::info;
 
