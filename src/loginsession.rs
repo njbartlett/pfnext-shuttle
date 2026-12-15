@@ -399,13 +399,15 @@ impl LoginSession {
 
 }
 
-async fn log_login(pool: &PgPool, email: &String, ipinfo: &Option<String>, success: bool) {
+/// Logs a login attempt. `person` is the authenticated user, so it is only
+/// given for a successful login; the attempted email is always in the detail.
+async fn log_login(pool: &PgPool, person: &Option<String>, email: &String, ipinfo: &Option<String>, success: bool) {
     let log_detail = format!("email={}, ipinfo={}", email, ipinfo.as_ref().unwrap_or(&"None".to_string()));
     let event_type = match success {
         true => "LOGIN",
         false => "FAILED LOGIN",
     };
-let _ = append_log(pool, &None, event_type, &log_detail).await;
+    let _ = append_log(pool, person, event_type, &log_detail).await;
 }
 
 /// Client kinds that authenticate with a bearer token returned in the login
@@ -556,7 +558,7 @@ async fn login(
     };
     if let Err(login_err) = login_result {
         // Log the failed login
-        log_login(pool, &login_request.email, &client_info, false).await;
+        log_login(pool, &None, &login_request.email, &client_info, false).await;
 
         // Send the cookie with sessionid set to "_" and Max-Age zero, to ensure the cookie is removed from the browser
         let mut clear_cookie = Cookie::new(SESSION_ID, "_".to_string());
@@ -568,7 +570,7 @@ async fn login(
     let login_session = login_result.unwrap();
 
     // Log the successful login
-    log_login(pool, &login_request.email, &client_info, true).await;
+    log_login(pool, &Some(login_session.email.clone()), &login_request.email, &client_info, true).await;
 
     // Token clients (e.g. the mobile app) receive the session token in the response
     // body and send it back as "Authorization: Bearer <token>"; browsers receive it
@@ -882,6 +884,30 @@ mod tests {
         assert_eq!(resp_logout.status(), Status::NoContent);
         assert_eq!(count_session_rows(&pool).await, 0, "should be 0 sessions after logout");
         assert_eq!(resp_logout.cookies().get(SESSION_ID).unwrap().max_age().unwrap().whole_microseconds(), 0);
+    }
+
+    #[sqlx::test(fixtures("../schema.sql", "fixtures/users.sql"))]
+    fn dispatch_login_logs_person_only_when_successful(pool: PgPool) {
+        let client = Client::untracked(rocket(pool.clone())).await.expect("valid rocket instance");
+
+        let mut failed = client.post(uri!(crate::loginsession::login));
+        failed.set_body(json!({ "email": "user1@example.com", "password": "wrong" }).to_string());
+        assert_eq!(failed.dispatch().await.status(), Status::Unauthorized);
+
+        dispatch_login(&client, "user1@example.com", "password").await.unwrap();
+
+        let person_for = |event_type: &'static str| {
+            let pool = pool.clone();
+            async move {
+                query("SELECT person FROM eventlog WHERE type = $1")
+                    .bind(event_type)
+                    .fetch_one(&pool)
+                    .await.unwrap()
+                    .get::<String, _>("person")
+            }
+        };
+        assert_eq!(person_for("LOGIN").await, "user1@example.com");
+        assert_eq!(person_for("FAILED LOGIN").await, "<missing>");
     }
 
     #[sqlx::test(fixtures("../schema.sql", "fixtures/users.sql"))]
