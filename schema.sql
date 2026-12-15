@@ -53,11 +53,17 @@ CREATE TABLE IF NOT EXISTS location (
     address varchar(1023),
     url text NULL
 );
+-- Where the location is, for weather forecasts, in decimal degrees (WGS 84)
+-- to at most 4 decimal places (MET Norway's limit). A location without both
+-- has no forecast. Set them directly in the database; the seed rows below
+-- only apply to a new database.
+ALTER TABLE location ADD COLUMN IF NOT EXISTS latitude float8 NULL CHECK (latitude BETWEEN -90 AND 90);
+ALTER TABLE location ADD COLUMN IF NOT EXISTS longitude float8 NULL CHECK (longitude BETWEEN -180 AND 180);
 INSERT INTO location
-    (name, address)
+    (name, address, latitude, longitude)
 VALUES
-    ('Oak Hill Park', 'Oak Hill Park, Parkside Gardens, London EN4 8JP'),
-    ('Trent Park', 'Trent Park, London EN4 0PS')
+    ('Oak Hill Park', 'Oak Hill Park, Parkside Gardens, London EN4 8JP', 51.6384, -0.1561),
+    ('Trent Park', 'Trent Park, London EN4 0PS', 51.6582, -0.1459)
 ON CONFLICT DO NOTHING;
 
 -- Sessions and bookings

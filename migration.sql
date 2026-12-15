@@ -22,3 +22,12 @@ BEGIN;
 ALTER TABLE session ADD COLUMN IF NOT EXISTS min_booking_count int8 NOT NULL DEFAULT 0 CHECK (min_booking_count >= 0);
 UPDATE session SET min_booking_count = 3 WHERE cost > 0;
 COMMIT;
+
+-- Where each location is, for weather forecasts. Seeds the coordinates of the
+-- existing locations; any others are left without a forecast until set.
+BEGIN;
+ALTER TABLE location ADD COLUMN IF NOT EXISTS latitude float8 NULL CHECK (latitude BETWEEN -90 AND 90);
+ALTER TABLE location ADD COLUMN IF NOT EXISTS longitude float8 NULL CHECK (longitude BETWEEN -180 AND 180);
+UPDATE location SET latitude = 51.6384, longitude = -0.1561 WHERE name = 'Oak Hill Park' AND latitude IS NULL;
+UPDATE location SET latitude = 51.6582, longitude = -0.1459 WHERE name = 'Trent Park' AND latitude IS NULL;
+COMMIT;
