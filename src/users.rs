@@ -1,7 +1,7 @@
 use std::ops::Add;
 
 use chrono::{DateTime, Duration, Utc};
-use password_auth::{generate_hash, verify_password};
+use crate::password_hashing;
 use passwords::PasswordGenerator;
 use rocket::http::Status;
 use rocket::response::status::{Accepted, NoContent};
@@ -87,7 +87,7 @@ async fn verify_user_by_id(pool: &PgPool, user_id: i64, password: &str) -> Resul
     let user_record = UserLoginRecord::load_by_id(pool, user_id)
         .await.map_err(|e| ApiError::new(Status::InternalServerError, e.to_string()))?
         .ok_or_else(|| ApiError::new(Status::Unauthorized, INVALID_LOGIN_MESSAGE.to_string()))?;
-    verify_user(user_record, password)
+    verify_user(user_record, password).await
 }
 
 #[cfg(test)]
@@ -95,15 +95,16 @@ async fn verify_user_by_email(pool: &PgPool, email: &str, password: &str) -> Res
     let user_record = UserLoginRecord::load_by_email(pool, email)
         .await.map_err(|e| ApiError::new(Status::InternalServerError, e.to_string()))?
         .ok_or_else(|| ApiError::new(Status::Unauthorized, INVALID_LOGIN_MESSAGE.to_string()))?;
-    verify_user(user_record, password)
+    verify_user(user_record, password).await
 }
 
-fn verify_user(login_record: UserLoginRecord, password: &str) -> Result<UserLoginRecord, ApiError> {
+async fn verify_user(login_record: UserLoginRecord, password: &str) -> Result<UserLoginRecord, ApiError> {
     let recorded_pwd = login_record.pwd
         .as_ref()
         .ok_or_else(|| ApiError::new(Status::Forbidden, "please reset your password".to_string()))?;
-    verify_password(password, &recorded_pwd)
-        .map_err(|_| ApiError::new(Status::Unauthorized, INVALID_LOGIN_MESSAGE.to_string()))?;
+    if !password_hashing::verify(password, recorded_pwd).await {
+        return Err(ApiError::new(Status::Unauthorized, INVALID_LOGIN_MESSAGE.to_string()));
+    }
 
     Ok(login_record)
 }
@@ -263,7 +264,7 @@ async fn create_temp_password(pool: &PgPool, user_id: i64) -> Result<String, Api
     // Generate a temp password and expiry time
     let temp_password = PASSWORD_GENERATOR.generate_one()
         .map_err(|e| ApiError::new(Status::InternalServerError, e.to_string()))?;
-    let temp_password_hash = generate_hash(&temp_password);
+    let temp_password_hash = password_hashing::hash(&temp_password).await;
     let now = Utc::now();
     let expiry_time = Utc::now().add(TEMP_PASSWORD_EXPIRY);
 
@@ -339,12 +340,14 @@ async fn reset_pwd(
     }
     // Generated temporary passwords are upper case; accept them typed in either case
     let temp_password = user_pwd_reset.temp_password.trim().to_uppercase();
-    verify_password(&temp_password, &temp_pwd_record.pwd)
-        .map_err(|_e| ApiError::new(Status::Forbidden, INVALID_LOGIN_MESSAGE.to_string()))?;
+    if !password_hashing::verify(&temp_password, &temp_pwd_record.pwd).await {
+        return Err(ApiError::new(Status::Forbidden, INVALID_LOGIN_MESSAGE.to_string()));
+    }
 
     // Update the user's main password
+    let new_password_hash = password_hashing::hash(&user_pwd_reset.new_password).await;
     let updated_user: UserUpdated = query_as("UPDATE person SET pwd = $1 WHERE id = $2 RETURNING id")
-        .bind(generate_hash(&user_pwd_reset.new_password))
+        .bind(new_password_hash)
         .bind(user_record.id)
         .fetch_one(state.inner())
         .await
@@ -548,7 +551,7 @@ async fn delete_user(
     if user_id == login.uid {
         // If this is the current user, require correct password even if the user is an admin
         let password = deletion.password.as_ref().ok_or(ApiError::new(Status::Forbidden, "password is required to delete profile".to_string()))?;
-        login_record = verify_user(login_record, password)?;
+        login_record = verify_user(login_record, password).await?;
     } else {
         // Not the current user, only admins can perform
         if !login.is_admin() {

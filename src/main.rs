@@ -38,6 +38,7 @@ mod min_bookings_job;
 #[cfg(test)]
 mod mock_chrono;
 mod notifications;
+mod password_hashing;
 mod polls;
 mod s3;
 mod sessions;

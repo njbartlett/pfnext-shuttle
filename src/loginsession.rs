@@ -8,16 +8,8 @@ use crate::mock_chrono::Utc;
 #[cfg(not(test))]
 use chrono::Utc;
 
-use password_auth::verify_password;
+use crate::password_hashing;
 
-lazy_static::lazy_static! {
-    /// The hash of a random password, checked when the email is unknown
-    static ref DUMMY_PASSWORD_HASH: String = password_auth::generate_hash({
-        let mut bytes = [0u8; 32];
-        thread_rng().fill_bytes(&mut bytes);
-        BASE64_STANDARD_NO_PAD.encode(bytes)
-    });
-}
 use rand::{thread_rng, RngCore};
 use rocket::{
     http::{Cookie, CookieJar, SameSite, Status}, request::{FromRequest, Outcome}, response::status::NoContent, serde::json::Json, Request, Route, State
@@ -291,7 +283,7 @@ impl LoginSession {
         if login_record.is_none() {
             // Check the password anyway, so that the answer takes as long as
             // for a wrong password and the timing does not reveal who has an account
-            let _ = verify_password(password, &DUMMY_PASSWORD_HASH);
+            password_hashing::verify_dummy(password).await;
             return Err(LoginError::InvalidLogin);
         }
 
@@ -300,8 +292,9 @@ impl LoginSession {
         if login_record.pwd.is_none() {
             return Err(LoginError::ResetRequired);
         }
-        verify_password(password, &login_record.pwd.unwrap())
-            .map_err(|_| LoginError::InvalidLogin)?;
+        if !password_hashing::verify(password, &login_record.pwd.unwrap()).await {
+            return Err(LoginError::InvalidLogin);
+        }
 
         // Generate session ID
         let mut bytes = [0u8; 32];
@@ -349,8 +342,8 @@ impl LoginSession {
         if login_record.pwd.is_none() {
             return Err(LoginError::ResetRequired);
         }
-        if let Err(err) = verify_password(password, &login_record.pwd.unwrap()) {
-            error!("Failed to verify password on re-login for {}, removing session. {}", self.email, err);
+        if !password_hashing::verify(password, &login_record.pwd.unwrap()).await {
+            error!("Failed to verify password on re-login for {}, removing session", self.email);
             self.delete(pool).await.map_err(|e| LoginError::Internal(e.to_string()))?;
             return Err(LoginError::InvalidLogin);
         }
