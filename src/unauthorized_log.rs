@@ -119,7 +119,7 @@ impl Fairing for UnauthorizedLogger {
 
 /// A header or URI value made safe for a one-line log entry: control
 /// characters replaced and the length capped
-fn clean(value: &str) -> String {
+pub(crate) fn clean(value: &str) -> String {
     let mut cleaned: String = value.chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .take(MAX_HEADER_CHARS)

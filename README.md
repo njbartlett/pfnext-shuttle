@@ -181,7 +181,7 @@ docker run --env-file .env -p 8000:8000 pfnext
 
 The image is built in three stages: the Rust release binary, the Vite build of
 the website (`web/dist`), and a slim Debian runtime that also contains
-`schema.sql`, `Config.toml` and `user_agents.yaml`. The process must start in
+`schema.sql` and `Config.toml`. The process must start in
 the directory that holds those files, because the server reads them from the
 working directory. `mobile/` is excluded from the image (`.dockerignore`).
 
@@ -292,7 +292,6 @@ src/                 Rust backend (see the module table above)
 schema.sql           Database schema, applied at every startup
 migration.sql        One-off changes to run by hand against production
 Config.toml          Non-secret server configuration
-user_agents.yaml     User-agent parsing rules (for login session records)
 Dockerfile           Production image
 web/                 Website SPA; see web/README.md
 packages/shared/     TypeScript shared by web/ and mobile/

@@ -21,7 +21,6 @@ COPY --from=rust-builder /app/target/release/pfnext /app/pfnext
 COPY --from=web-builder /app/web/dist /app/web/dist
 COPY schema.sql /app/schema.sql
 COPY Config.toml /app/Config.toml
-COPY user_agents.yaml /app/user_agents.yaml
 # ca-certificates: the S3 client trusts the system's root certificates
 RUN apt-get update \
     && apt-get -y install --no-install-recommends libssl3t64 ca-certificates \

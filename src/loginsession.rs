@@ -441,83 +441,37 @@ struct LoggedInUser {
     expiry: Option<DateTime<FixedOffset>>,
 }
 
+/// Where a login came from, as recorded with the session and in the event log.
+/// The User-Agent header is kept as sent (control characters replaced, length
+/// capped) and never parsed: parsing it against the uap-core rules cost
+/// hundreds of MB of regex state on a 512 MB instance.
 #[derive(Debug)]
-struct ClientInfo<'a> {
+struct ClientInfo {
     location: String,
-    user_agent_product: user_agent_parser::Product<'a>,
-    user_agent_os: user_agent_parser::OS<'a>,
-    user_agent_device: user_agent_parser::Device<'a>,
-    user_agent_cpu: user_agent_parser::CPU<'a>,
-    user_agent_engine: user_agent_parser::Engine<'a>
+    user_agent: Option<String>,
 }
 
 const UNKNOWN: &str = "Unknown";
 
 #[rocket::async_trait]
-impl<'r> FromRequest<'r> for ClientInfo<'r> {
-    
+impl<'r> FromRequest<'r> for ClientInfo {
+
     type Error = ();
-    
+
     async fn from_request(request: &'r Request<'_>) -> Outcome<Self, Self::Error> {
-        use user_agent_parser::*;
-
         let location = Self::extract_ip_info(request).await.unwrap_or(UNKNOWN.to_string());
-
-        let uap = request.rocket().state::<UserAgentParser>();
-        let ua = request.headers().get("user-agent").next();
-        let info = match (uap, ua) {
-            (Some(parser), Some(user_agent)) => ClientInfo {
-                location,
-                user_agent_product: parser.parse_product(user_agent),
-                user_agent_os: parser.parse_os(user_agent),
-                user_agent_device: parser.parse_device(user_agent),
-                user_agent_cpu: parser.parse_cpu(user_agent),
-                user_agent_engine: parser.parse_engine(user_agent)
-            },
-            _ => ClientInfo {
-                location,
-                user_agent_product: Product::default(),
-                user_agent_os: OS::default(),
-                user_agent_device: Device::default(),
-                user_agent_cpu: CPU::default(),
-                user_agent_engine: Engine::default()
-            }
-        };
-        Outcome::Success(info)
+        let user_agent = request.headers().get_one("User-Agent").map(crate::unauthorized_log::clean);
+        Outcome::Success(ClientInfo { location, user_agent })
     }
 }
 
-impl Display for ClientInfo<'_> {
+impl Display for ClientInfo {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Location: {}", self.location)?;
-        
-        write!(f, " Product: {}", self.user_agent_product.name.as_deref().unwrap_or(UNKNOWN))?;
-        fmt_optional(f, "_", &self.user_agent_product.major)?;
-        fmt_optional(f, ".", &self.user_agent_product.minor)?;
-        fmt_optional(f, ".", &self.user_agent_product.patch)?;
-
-        write!(f, " OS: {}", self.user_agent_os.name.as_deref().unwrap_or(UNKNOWN))?;
-        fmt_optional(f, "_", &self.user_agent_os.major)?;
-        fmt_optional(f, ".", &self.user_agent_os.minor)?;
-        fmt_optional(f, ".", &self.user_agent_os.patch)?;
-        fmt_optional(f, ".", &self.user_agent_os.patch_minor)?;
-
-        fmt_optional(f, " Device-Name: ", &self.user_agent_device.name)?;
-        fmt_optional(f, " Device-Brand: ", &self.user_agent_device.brand)?;
-        fmt_optional(f, " Device-Model: ", &self.user_agent_device.model)?;
-
-        fmt_optional(f, " CPU: ", &self.user_agent_cpu.architecture)?;
-
-        write!(f, " Engine: {}", self.user_agent_engine.name.as_deref().unwrap_or(UNKNOWN))?;
-        fmt_optional(f, "_", &self.user_agent_engine.major)?;
-        fmt_optional(f, ".", &self.user_agent_engine.minor)?;
-        fmt_optional(f, ".", &self.user_agent_engine.patch)?;
-
-        Ok(())
+        write!(f, "Location: {} User-Agent: {}", self.location, self.user_agent.as_deref().unwrap_or(UNKNOWN))
     }
 }
 
-impl ClientInfo<'_> {
+impl ClientInfo {
     async fn extract_ip_info<'r>(request: &'r Request<'_>) -> Option<String> {
         let ip = crate::common::client_ip(request)?;
         let location = match request.rocket().state::<GeoIp>() {
@@ -529,25 +483,13 @@ impl ClientInfo<'_> {
     }
 }
 
-fn fmt_optional<T>(f: &mut Formatter<'_>, prefix: &str, opt_value: &Option<T>) -> std::fmt::Result
-where
-    T: Display
-{
-    if let Some(value) = opt_value {
-        write!(f, "{}{}", prefix, value)
-    } else {
-        Ok(())
-    }
-}
-
-
 #[post("/login", data = "<login_request>")]
 async fn login(
     pool: &State<PgPool>,
     app_env: &State<AppEnv>,
     cookies: &CookieJar<'_>,
     existing_login: Option<LoginSession>,
-    client_info: Option<ClientInfo<'_>>,
+    client_info: Option<ClientInfo>,
     login_request: Json<LoginRequest>
 ) -> Result<Json<LoggedInUser>, ApiError> {
     let client_info = &client_info.map(|i| i.to_string());
@@ -850,7 +792,6 @@ mod tests {
         rocket::build()
             .manage(pool)
             .manage(crate::config::AppEnv::default())
-            .manage(user_agent_parser::UserAgentParser::from_path("user_agents.yaml").unwrap())
             .mount("/", routes![
                 crate::loginsession::login,
                 crate::loginsession::verify_session,
@@ -861,7 +802,25 @@ mod tests {
     }
     
     #[sqlx::test(fixtures("../schema.sql", "fixtures/users.sql"))]
-    fn dispatch_login_then_verify_then_logout(pool: PgPool) {        
+    fn login_records_the_user_agent_as_sent(pool: PgPool) {
+        let client = Client::untracked(rocket(pool.clone())).await.expect("valid rocket instance");
+        let user_agent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) Version/18.2\tMobile Safari/604.1";
+        let resp = client.post(uri!(crate::loginsession::login))
+            .header(rocket::http::Header::new("User-Agent", user_agent))
+            .remote("203.0.113.7:4000".parse().unwrap())
+            .body(json!({"email": "user1@example.com", "password": "password"}).to_string())
+            .dispatch().await;
+        assert_eq!(Status::Ok, resp.status());
+
+        // Unparsed, with control characters replaced
+        let expected = "Location: IP: 203.0.113.7 User-Agent: Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) Version/18.2 Mobile Safari/604.1";
+        let loggedin_from: Option<String> = sqlx::query_scalar("SELECT loggedin_from FROM loginsession")
+            .fetch_one(&pool).await.unwrap();
+        assert_eq!(Some(expected.to_string()), loggedin_from);
+    }
+
+    #[sqlx::test(fixtures("../schema.sql", "fixtures/users.sql"))]
+    fn dispatch_login_then_verify_then_logout(pool: PgPool) {
         let client = Client::untracked(rocket(pool.clone())).await.expect("valid rocket instance");
     
         assert_eq!(count_session_rows(&pool).await, 0, "should be 0 session initially");

@@ -18,7 +18,6 @@ use rocket_cors::{AllowedHeaders, AllowedOrigins, CorsOptions};
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{AssertSqlSafe, Executor};
 
-use user_agent_parser::{self, UserAgentParser};
 
 use crate::apierror::ApiError;
 use crate::config::{AppEnv, Config};
@@ -111,11 +110,6 @@ async fn build_rocket() -> Rocket<Build> {
     info!("Loaded application environment");
     let s3_store = s3::S3Store::new_from_env().await.expect("Failed to configure S3 storage");
 
-    // Load users agents config
-    let user_agent_parser = UserAgentParser::from_path("user_agents.yaml")
-        .map_err(|e| format!("Failed to load User-Agents config: {}", e))
-        .unwrap();
-
     // Start DB connection pool
     let pool = PgPoolOptions::new()
         .max_connections(5)
@@ -162,7 +156,6 @@ async fn build_rocket() -> Rocket<Build> {
         .manage(app_env)
         .manage(pool)
         .manage(s3_store)
-        .manage(user_agent_parser)
         .manage(geoip::GeoIp::new())
         .manage(weather)
         .attach(cors)
