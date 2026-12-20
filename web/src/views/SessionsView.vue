@@ -80,7 +80,7 @@
           </td>
           <td :rowspan="session.notes ? 2 : 1">
             <div v-if="session.trainer">
-              <TrainerName :trainer="session.trainer" :muted="isPast(session.datetime)" />
+              <TrainerName :icon="false" :trainer="session.trainer" :muted="isPast(session.datetime)" />
             </div>
             <div v-else>N/A</div>
           </td>
