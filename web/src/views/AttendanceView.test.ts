@@ -45,7 +45,8 @@ function waitlistSection() {
   return wrapper.findAll('li.list-group-item').find((li) => li.find('h2').text() === 'Waitlist')
 }
 
-function waitlistOptions(): string[] {
+async function waitlistOptions(typed: string): Promise<string[]> {
+  await waitlistSection()!.find('input[type=search]').setValue(typed)
   return waitlistSection()!.findAll('datalist option').map((o) => o.attributes('value')!)
 }
 
@@ -90,7 +91,7 @@ describe('AttendanceView waitlist', () => {
     vi.mocked(listWaitlist).mockResolvedValue([makeWaitlistEntry(FULL_MEMBER, 1)])
     await mountAttendance()
 
-    expect(waitlistOptions()).toEqual(['admin <admin@example.com>', 'limited <limited@example.com>'])
+    expect(await waitlistOptions('@example')).toEqual(['admin <admin@example.com>', 'limited <limited@example.com>'])
   })
 
   it('adds the picked member to the waitlist', async () => {
