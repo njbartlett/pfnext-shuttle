@@ -90,9 +90,9 @@
               <a v-if="session.location.url" :href="session.location.url" :class="{ 'link-secondary': isPast(session.datetime) }">{{ session.location.name }}</a>
               <span v-else>{{ session.location.name }}</span>
             </span>
-            <WeatherIndicator :period="forecasts.periodFor(session)" class="mx-1" />
-            <BookingCountPill :session="session" />
-            <FreeSessionPill :session="session" />
+            <WeatherIndicator :period="forecasts.periodFor(session)" class="ms-1" />
+            <BookingCountPill :session="session" class="ms-1" />
+            <FreeSessionPill :session="session" class="ms-1" />
             <SessionRatings :session="session" />
           </td>
           <td v-if="user">
