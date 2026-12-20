@@ -133,11 +133,11 @@
                 <FreeSessionPill :session="session" class="ms-1" />
               </div>
               <div v-if="session.location" class="d-flex align-items-center">
-                <LocationName :location="session.location" :muted="isPast(session.datetime)" icon />
+                <LocationName :location="session.location" :muted="isPast(session.datetime)" icon full />
                 <WeatherIndicator :period="forecasts.periodFor(session)" class="ms-auto ps-1" />
               </div>
               <div v-if="session.trainer">
-                <TrainerName :trainer="session.trainer" :muted="isPast(session.datetime)" />
+                <TrainerName :trainer="session.trainer" :muted="isPast(session.datetime)" full />
               </div>
               <SessionRatings :session="session" />
               <div v-if="session.notes" class="text-wrap" style="max-width: 15rem;" v-html="sanitizeHtml(session.notes)"></div>
