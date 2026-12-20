@@ -62,7 +62,7 @@
          reassurance (see check_bookable in src/bookings.rs). A block child of
          the root, not nested in the inline spans above: a block inside an
          inline with a margin leaves an empty line box after it -->
-    <div v-if="freeNote" class="form-text text-success mt-0"><i class="bi bi-check-circle"></i>&nbsp;{{ freeNote }}</div>
+    <div v-if="freeNote" class="form-text text-success text-wrap mt-0"><i class="bi bi-check-circle"></i>&nbsp;{{ freeNote }}</div>
   </div>
 </template>
 

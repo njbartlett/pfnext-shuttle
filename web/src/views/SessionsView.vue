@@ -63,7 +63,7 @@
           <th scope="col">When</th>
           <th scope="col">Trainer</th>
           <th scope="col">What &amp; Where</th>
-          <th v-if="user" scope="col">Actions</th>
+          <th v-if="user" scope="col"><span class="visually-hidden">Actions</span></th>
         </tr>
       </thead>
       <tbody v-for="session in sessions" :key="session.id">
@@ -94,7 +94,9 @@
             <FreeSessionPill :session="session" class="ms-1" />
             <SessionRatings :session="session" />
           </td>
-          <td v-if="user">
+          <!-- As narrow as the controls on one line: a 1% width shrinks the
+               column to fit, and the free note wraps within it -->
+          <td v-if="user" class="text-nowrap px-2" style="width: 1%;">
             <SessionControls :session="session" :now="now" v-bind="controlHandlers" />
           </td>
         </tr>
