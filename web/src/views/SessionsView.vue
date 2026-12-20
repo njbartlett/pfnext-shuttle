@@ -80,8 +80,7 @@
           </td>
           <td :rowspan="session.notes ? 2 : 1">
             <div v-if="session.trainer">
-              <a v-if="session.trainer.url" :href="session.trainer.url" :class="{ 'link-secondary': isPast(session.datetime) }"><i class="bi bi-person-arms-up"></i>&nbsp;{{ session.trainer.name }}</a>
-              <span v-else><i class="bi bi-person-arms-up"></i>&nbsp;{{ session.trainer.name }}</span>
+              <TrainerName :trainer="session.trainer" :muted="isPast(session.datetime)" />
             </div>
             <div v-else>N/A</div>
           </td>
@@ -140,8 +139,7 @@
                 <WeatherIndicator :period="forecasts.periodFor(session)" class="ms-auto ps-1" />
               </div>
               <div v-if="session.trainer">
-                <a v-if="session.trainer.url" :href="session.trainer.url" :class="{ 'link-secondary': isPast(session.datetime) }"><i class="bi bi-person-arms-up"></i>&nbsp;{{ session.trainer.name }}</a>
-                <span v-else><i class="bi bi-person-arms-up"></i>&nbsp;{{ session.trainer.name }}</span>
+                <TrainerName :trainer="session.trainer" :muted="isPast(session.datetime)" />
               </div>
               <SessionRatings :session="session" />
               <div v-if="session.notes" class="text-wrap" style="max-width: 15rem;" v-html="sanitizeHtml(session.notes)"></div>
@@ -269,6 +267,7 @@ import PagerBar from '@/components/PagerBar.vue'
 import PageTitle from '@/components/PageTitle.vue'
 import SessionControls from '@/components/SessionControls.vue'
 import SessionRatings from '@/components/SessionRatings.vue'
+import TrainerName from '@/components/TrainerName.vue'
 import WeatherIndicator from '@/components/WeatherIndicator.vue'
 import { useForecasts } from '@/composables/useForecasts'
 import { useMediaQuery } from '@/composables/useMediaQuery'
