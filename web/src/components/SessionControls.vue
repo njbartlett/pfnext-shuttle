@@ -46,8 +46,8 @@
     <!-- Unbooked past sessions show nothing -->
 
     <!-- Admin dropdown -->
-    <div v-if="isAdmin" class="btn-group dropup">
-      <button type="button" class="btn btn-outline-primary btn-sm dropdown-toggle" data-bs-toggle="dropdown" aria-expanded="false"><i class="bi bi-gear-fill"></i></button>
+    <div v-if="isAdmin" class="dropup d-inline-block">
+      <button type="button" class="btn btn-outline-primary btn-sm" data-bs-toggle="dropdown" aria-expanded="false" aria-label="Session admin" title="Session admin"><i class="bi bi-gear-fill"></i></button>
       <ul class="dropdown-menu">
         <li><RouterLink class="dropdown-item" :to="toolRoute('attendance', { id: session.id })"><i class="bi bi-list-check"></i> Attendance</RouterLink></li>
         <li><RouterLink class="dropdown-item" :to="toolRoute('feedback', { id: session.id })"><i class="bi bi-chat-text"></i> Feedback</RouterLink></li>
