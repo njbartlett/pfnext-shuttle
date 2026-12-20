@@ -94,9 +94,7 @@
             <FreeSessionPill :session="session" class="ms-1" />
             <SessionRatings :session="session" />
           </td>
-          <!-- As narrow as the controls on one line: a 1% width shrinks the
-               column to fit, and the free note wraps within it -->
-          <td v-if="user" class="text-nowrap px-2" style="width: 1%;">
+          <td v-if="user" class="session-actions px-2">
             <SessionControls :session="session" :now="now" v-bind="controlHandlers" />
           </td>
         </tr>

@@ -35,6 +35,22 @@ tr.session-booked > td:first-child {
     padding-left: 0.6rem;
 }
 
+/* The actions column of the session list (SessionsView.vue). From the md
+   breakpoint up it is no wider than its controls on one line: a 1% width
+   shrinks the column to fit, and the free note wraps within it. Narrower
+   screens have no room for that, so there the controls may wrap onto a
+   second line (between buttons, never inside one) rather than push the
+   table past the edge of the screen. */
+td.session-actions .btn {
+    white-space: nowrap;
+}
+@media (min-width: 768px) {
+    td.session-actions {
+        width: 1%;
+        white-space: nowrap;
+    }
+}
+
 .icon {
     width: 1em;
     height: 1em;
