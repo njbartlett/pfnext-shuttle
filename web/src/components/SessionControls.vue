@@ -48,7 +48,7 @@
     <!-- Admin dropdown -->
     <div v-if="isAdmin" class="dropup d-inline-block">
       <button type="button" class="btn btn-outline-primary btn-sm" data-bs-toggle="dropdown" aria-expanded="false" aria-label="Session admin" title="Session admin"><i class="bi bi-gear-fill"></i></button>
-      <ul class="dropdown-menu">
+      <ul class="dropdown-menu" :class="{ 'dropdown-menu-end': menuEnd }">
         <li><RouterLink class="dropdown-item" :to="toolRoute('attendance', { id: session.id })"><i class="bi bi-list-check"></i> Attendance</RouterLink></li>
         <li><RouterLink class="dropdown-item" :to="toolRoute('feedback', { id: session.id })"><i class="bi bi-chat-text"></i> Feedback</RouterLink></li>
         <li><RouterLink class="dropdown-item" :to="toolRoute('edit_session', { edit: session.id })"><i class="bi bi-pencil"></i> Edit</RouterLink></li>
@@ -78,7 +78,9 @@ import { isAdmin, isLimitedMember, isPayAsYouGo, isTrainer, user } from '@/store
 
 const DEADLINE_WARNING_MINUTES = 180
 
-const props = defineProps<{ session: Session; now: Date }>()
+// menuEnd lines the admin menu's right edge up with its button's, for the
+// list view where the button sits at the right of the screen
+const props = defineProps<{ session: Session; now: Date; menuEnd?: boolean }>()
 const route = useRoute()
 
 // The trainer/admin tools return to this page (and its week) when closed

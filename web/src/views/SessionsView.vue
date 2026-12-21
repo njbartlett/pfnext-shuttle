@@ -95,7 +95,7 @@
             <SessionRatings :session="session" />
           </td>
           <td v-if="user" class="session-actions px-2">
-            <SessionControls :session="session" :now="now" v-bind="controlHandlers" />
+            <SessionControls :session="session" :now="now" menu-end v-bind="controlHandlers" />
           </td>
         </tr>
         <tr v-if="session.notes" class="border-bottom" :class="{ 'session-past': isPast(session.datetime), 'session-booked': isBookedUpcoming(session) }">
