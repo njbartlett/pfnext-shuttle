@@ -30,7 +30,9 @@ div.session-booked {
 tr.session-booked > td {
     background-color: var(--bs-warning-bg-subtle);
 }
-tr.session-booked > td:first-child {
+/* The edge goes on the session's first row only: its date cell spans the
+   notes row below, whose only cell would otherwise draw a second edge. */
+tbody > tr.session-booked:first-child > td:first-child {
     box-shadow: inset 0.3rem 0 0 var(--bs-warning);
     padding-left: 0.6rem;
 }
