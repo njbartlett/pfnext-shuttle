@@ -25,5 +25,10 @@ COPY Config.toml /app/Config.toml
 RUN apt-get update \
     && apt-get -y install --no-install-recommends libssl3t64 ca-certificates \
     && rm -rf /var/lib/apt/lists/*
+# A fixed mmap threshold stops glibc raising it after the first large free,
+# so allocations of 1 MiB or more (such as Argon2's 19 MiB block) are always
+# mmapped and handed back to the OS when freed, instead of staying resident
+# in a thread's malloc arena (see src/password_hashing.rs)
+ENV MALLOC_MMAP_THRESHOLD_=1048576
 EXPOSE 8000
 ENTRYPOINT ["/app/pfnext"]
