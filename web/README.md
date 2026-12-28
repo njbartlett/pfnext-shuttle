@@ -15,7 +15,8 @@ client, types and services with the mobile app through `packages/shared`
 - `src/router/index.ts` owns the page URLs. They keep their historical
   `.html` form (`/sessions.html`) so bookmarks and emailed links still work,
   and the old fragment state (`sessions.html#week=...`) is redirected to
-  query parameters.
+  query parameters. Newer pages that need an address of their own, such as
+  a single session's shareable page (`/sessions/<id>`), use plain paths.
 
 The blog is part of the app: `/blog/index.html`, `/blog/posts/<title>.html`
 and `/blog/edit/<title>.html` are routes backed by the posts API

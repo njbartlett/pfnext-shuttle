@@ -35,6 +35,13 @@ export const routes: RouteRecordRaw[] = [
     component: () => import('@/views/SessionsView.vue'),
     meta: { title: 'Sessions', nav: true, stayOnLogout: true }
   },
+  // One session, at a stable address that members can share
+  {
+    path: '/sessions/:id(\\d+)',
+    name: 'session',
+    component: () => import('@/views/SessionView.vue'),
+    meta: { title: 'Session', stayOnLogout: true }
+  },
   {
     path: '/challenges.html',
     name: 'challenges',
@@ -172,7 +179,12 @@ export function loginRoute(returnPath: string): RouteLocationRaw {
   return { name: 'login', query: { return: returnPath } }
 }
 
-// Absolute URL of a route, for links sent by email
+// A session's own page
+export function sessionRoute(session: { id: number }): RouteLocationRaw {
+  return { name: 'session', params: { id: session.id } }
+}
+
+// Absolute URL of a route, for links sent by email or shared
 export function absoluteUrl(to: RouteLocationRaw): string {
   return new URL(router.resolve(to).href, window.location.origin).href
 }

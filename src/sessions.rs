@@ -45,11 +45,14 @@ impl SessionType {
     }
 }
 
+/// A session's trainer. The email address is for logged-in members only,
+/// and is left out for anonymous visitors.
 #[derive(Serialize, Clone, Debug)]
 struct SessionTrainer {
     id: i64,
     name: String,
-    email: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    email: Option<String>,
     url: Option<String>
 }
 
@@ -99,7 +102,12 @@ impl FromRow<'_, PgRow> for SessionFullRecord {
             Some(id) => Some(SessionTrainer {
                 id,
                 name: row.try_get("trainer_name")?,
-                email: row.try_get("trainer_email")?,
+                // Selected only for a logged-in member (build_session_query)
+                email: match row.try_get("trainer_email") {
+                    Ok(email) => Some(email),
+                    Err(Error::ColumnNotFound(_)) => None,
+                    Err(e) => return Err(e)
+                },
                 url: row.try_get("trainer_url")?,
             }),
             None => None
@@ -249,16 +257,19 @@ async fn list_sessions(
     Ok(Json(sessions))
 }
 
+/// One session. Anyone can view it, so that a link to a session's page can
+/// be shared; the logged-in member's booking, waitlist place and feedback
+/// are included for them.
 #[get("/sessions/<session_id>?<attended>")]
 async fn get_session(
-    pool: &State<PgPool>, login: LoginSession,
+    pool: &State<PgPool>, login: Option<LoginSession>,
     session_id: i64, attended: bool
 ) -> Result<Json<SessionFullRecord>, ApiError> {
-    if attended && !login.has_role("admin") {
+    if attended && !login.as_ref().map_or(false, |c| c.has_role("admin")) {
         return Err(ApiError::new(Status::Forbidden, "attendance data only available to admins".to_string()));
     }
     let mut qb: QueryBuilder<Postgres> = QueryBuilder::default();
-    build_session_query(Some(login.uid), None, None, None, attended, &mut qb)?;
+    build_session_query(login.as_ref().map(|c| c.uid), None, None, None, attended, &mut qb)?;
     qb.push(" WHERE s.id = ");
     qb.push_bind(session_id);
 
@@ -281,7 +292,7 @@ fn build_session_query(
     qb.push("SELECT s.id, s.datetime, s.duration_mins, s.notes, s.cost, s.booking_deadline_mins,
         t.id AS session_type_id, t.name AS session_type_name, t.requires_trainer AS session_type_requires_trainer, t.cost AS session_type_cost, t.deprecated AS session_type_deprecated,
         loc.id AS location_id, loc.name AS location_name, loc.address AS location_address, loc.url AS location_url,
-        trainer.id AS trainer_id, trainer.name AS trainer_name, trainer.email AS trainer_email, trainer.url AS trainer_url,
+        trainer.id AS trainer_id, trainer.name AS trainer_name, trainer.url AS trainer_url,
         (SELECT COUNT(*) FROM booking WHERE booking.session_id = s.id) AS booking_count, s.max_booking_count AS max_booking_count, s.min_booking_count,
         (SELECT CAST(AVG(rating) AS FLOAT8) FROM booking WHERE booking.session_id = s.id) AS avg_rating,
         (SELECT COUNT(*) FROM booking WHERE booking.session_id = s.id AND rating = 5) AS count_rating_5,
@@ -295,6 +306,9 @@ fn build_session_query(
     }
 
     if let Some(booking_person_id) = booking_person_id {
+        // The trainer's email address is not for anonymous visitors
+        qb.push(", trainer.email AS trainer_email");
+
         qb.push(", CASE WHEN EXISTS (SELECT 1 FROM booking WHERE booking.session_id = s.id AND booking.person_id = ");
         qb.push_bind(booking_person_id);
         qb.push(") THEN true ELSE false END AS booked");
@@ -599,10 +613,10 @@ async fn list_session_types(pool: &State<PgPool>, deprecated: Option<bool>) -> R
 mod tests {
     use chrono::{Days, Utc};
     use rocket::http::Status;
-    use rocket::serde::json::Json;
+    use rocket::serde::json::{serde_json, Json};
     use rocket::State;
     use sqlx::{query, query_as, query_scalar, PgPool, Postgres};
-    use crate::{loginsession::{LoginSession, Roles}, sessions::{create_session, create_sessions_batch, delete_session, list_sessions, update_session, NewSession, DEFAULT_MIN_BOOKINGS_FREE, DEFAULT_MIN_BOOKINGS_PAID}, users::UserLoginRecord};
+    use crate::{loginsession::{LoginSession, Roles}, sessions::{create_session, create_sessions_batch, delete_session, get_session, list_sessions, update_session, NewSession, DEFAULT_MIN_BOOKINGS_FREE, DEFAULT_MIN_BOOKINGS_PAID}, users::UserLoginRecord};
 
     #[sqlx::test(fixtures("../schema.sql"))]
     async fn browse_sessions_not_logged_in(pool: PgPool) {
@@ -611,6 +625,39 @@ mod tests {
             .await.unwrap();
         let sessions = list_sessions(State::from(&pool), None, Some("2025-01-01T00:00:00Z".to_string()), Some("2025-01-01T23:59:59Z".to_string()), None, false).await.unwrap();
         assert_eq!(1, sessions.len());
+    }
+
+    #[sqlx::test(fixtures("../schema.sql", "fixtures/users.sql", "fixtures/sessions.sql"))]
+    async fn get_session_logged_in_or_not(pool: PgPool) {
+        let session_id: i64 = query_scalar("SELECT id FROM session").fetch_one(&pool).await.unwrap();
+        let member: i64 = query_scalar("SELECT id FROM person WHERE email = 'user2@example.com'").fetch_one(&pool).await.unwrap();
+        query("INSERT INTO booking (person_id, session_id, credits_used) VALUES ($1, $2, 0)")
+            .bind(member).bind(session_id).execute(&pool).await.unwrap();
+
+        // A visitor sees the session, but not as booked, and no attendance
+        // nor the trainer's email address
+        let session = get_session(State::from(&pool), None, session_id, false).await.unwrap().0;
+        assert_eq!(session_id, session.id);
+        let trainer = serde_json::to_value(&session.trainer).unwrap();
+        let mut keys: Vec<&String> = trainer.as_object().unwrap().keys().collect();
+        keys.sort();
+        assert_eq!(vec!["id", "name", "url"], keys);
+        assert_eq!(1, session.booking_count);
+        assert!(!session.booked);
+        let err = get_session(State::from(&pool), None, session_id, true).await.unwrap_err();
+        assert_eq!(Status::Forbidden, err.0);
+
+        // The member sees their booking, and the trainer's email address
+        let session = get_session(State::from(&pool), Some(create_login(member, "user2", "")), session_id, false).await.unwrap().0;
+        assert!(session.booked);
+        assert_eq!("user1@example.com", serde_json::to_value(&session.trainer).unwrap()["email"]);
+
+        // The same goes for the session list
+        let listed = list_sessions(State::from(&pool), None, Some("2025-01-01T00:00:00Z".to_string()), Some("2025-01-01T23:59:59Z".to_string()), None, false).await.unwrap().0;
+        assert!(serde_json::to_value(&listed[0].trainer).unwrap().get("email").is_none());
+
+        let err = get_session(State::from(&pool), None, session_id + 1000, false).await.unwrap_err();
+        assert_eq!(Status::NotFound, err.0);
     }
 
     #[sqlx::test(fixtures("../schema.sql", "fixtures/users.sql", "fixtures/sessions.sql"))]

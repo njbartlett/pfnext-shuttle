@@ -62,7 +62,8 @@ export interface ForecastPeriod {
 export interface SessionTrainer {
   id: number
   name: string
-  email: string
+  /** Left out for visitors who are not logged in */
+  email?: string
   url: string | null
 }
 

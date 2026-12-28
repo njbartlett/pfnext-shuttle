@@ -149,6 +149,21 @@ describe('SessionsView logged out', () => {
   })
 })
 
+describe('SessionsView session links', () => {
+  it('links the time in the calendar and the date and time in the list to the session page', async () => {
+    vi.mocked(listSessions).mockResolvedValue([makeSession()])
+    await mountSessions()
+
+    const calendarLink = card().find('a[href="/sessions/7"]')
+    expect(calendarLink.text()).toBe('10:00')
+
+    await wrapper.find('button[title="Switch to List View"]').trigger('click')
+    await flushPromises()
+    const listLink = wrapper.find('tbody a[href="/sessions/7"]')
+    expect(listLink.text()).toMatch(/^Tomorrow\s+10:00$/)
+  })
+})
+
 describe('SessionsView alerts', () => {
   it('asks for an emergency contact when the profile has none', async () => {
     vi.mocked(getUserRecord).mockResolvedValue(makeUserRecord(MEMBER, { emergency_name: null, emergency_phone: null }))

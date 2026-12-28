@@ -70,13 +70,16 @@
         <tr class="border-top" :class="{ 'session-past': isPast(session.datetime), 'session-booked': isBookedUpcoming(session), 'border-bottom': !session.notes }">
           <td :rowspan="session.notes ? 2 : 1">
             <!-- Yesterday/Today/Tomorrow where they apply; otherwise the full
-                 date on wide screens, abbreviated below the md breakpoint -->
-            <template v-if="displayRelativeDay(session.datetime, now)">{{ displayRelativeDay(session.datetime, now) }}</template>
-            <template v-else>
-              <span class="d-none d-md-inline">{{ displayFullDate(session.datetime) }}</span>
-              <span class="d-md-none">{{ displayVenueDate(session.datetime) }}</span>
-            </template>
-            {{ displayVenueTime(session.datetime) }}
+                 date on wide screens, abbreviated below the md breakpoint.
+                 Links to the session's own page. -->
+            <RouterLink :to="sessionRoute(session)" :class="{ 'link-secondary': isPast(session.datetime) }">
+              <template v-if="displayRelativeDay(session.datetime, now)">{{ displayRelativeDay(session.datetime, now) }}</template>
+              <template v-else>
+                <span class="d-none d-md-inline">{{ displayFullDate(session.datetime) }}</span>
+                <span class="d-md-none">{{ displayVenueDate(session.datetime) }}</span>
+              </template>
+              {{ displayVenueTime(session.datetime) }}
+            </RouterLink>
           </td>
           <td :rowspan="session.notes ? 2 : 1">
             <div v-if="session.trainer">
@@ -95,7 +98,7 @@
             <SessionRatings :session="session" />
           </td>
           <td v-if="user" class="session-actions px-2">
-            <SessionControls :session="session" :now="now" menu-end v-bind="controlHandlers" />
+            <SessionControls :session="session" :now="now" menu-end v-bind="dialogs?.handlers" />
           </td>
         </tr>
         <tr v-if="session.notes" class="border-bottom" :class="{ 'session-past': isPast(session.datetime), 'session-booked': isBookedUpcoming(session) }">
@@ -128,7 +131,7 @@
               :class="isPast(session.datetime) ? 'bg-secondary-subtle text-secondary' : isBookedUpcoming(session) ? 'session-booked' : 'border-primary bg-primary-subtle'"
             >
               <div class="d-flex align-items-center mb-1">
-                <strong>{{ displayVenueTime(session.datetime) }} {{ session.session_type.name }}</strong>
+                <strong><RouterLink :to="sessionRoute(session)" :class="{ 'link-secondary': isPast(session.datetime) }">{{ displayVenueTime(session.datetime) }}</RouterLink> {{ session.session_type.name }}</strong>
                 <BookingCountPill :session="session" class="ms-auto" />
                 <FreeSessionPill :session="session" class="ms-1" />
               </div>
@@ -141,7 +144,7 @@
               </div>
               <SessionRatings :session="session" />
               <div v-if="session.notes" class="text-wrap" style="max-width: 15rem;" v-html="sanitizeHtml(session.notes)"></div>
-              <SessionControls :session="session" :now="now" v-bind="controlHandlers" />
+              <SessionControls :session="session" :now="now" v-bind="dialogs?.handlers" />
             </div>
           </td>
         </tr>
@@ -167,85 +170,8 @@
       </template>
     </p>
 
-    <!-- Delete confirmation -->
-    <ConfirmModal ref="deleteModal" title="Delete Session" icon="bi-exclamation-triangle-fill" header-class="bg-danger" confirm-label="Delete" confirm-icon="bi-trash" confirm-class="btn-danger" @confirm="deleteSelected">
-      <template v-if="deletingSession">
-        <p>Are you sure you want to delete the following session?</p>
-        <ul>
-          <li>{{ displayFullDate(deletingSession.datetime) }} at {{ displayVenueTime(deletingSession.datetime) }}</li>
-          <li>{{ deletingSession.session_type.name }}<span v-if="deletingSession.location">, {{ deletingSession.location.name }}</span></li>
-          <li v-if="deletingSession.trainer">{{ deletingSession.trainer.name }}</li>
-          <li>{{ deletingSession.booking_count }} member(s) booked</li>
-        </ul>
-        <p>This cannot be undone. All related bookings and attendance records will be deleted.</p>
-        <p>Any credits that members spent on their bookings will be refunded to them.</p>
-      </template>
-    </ConfirmModal>
-
-    <!-- Spend credits confirmation -->
-    <ConfirmModal ref="creditsModal" title="Book with Credits" icon="bi-exclamation-triangle-fill" centered @confirm="confirmCredits">
-      <template v-if="paymentConfirm">
-        <p class="fs-5">Do you want to use {{ paymentConfirm.cost }} of your pay-as-you-go credits to book this session?</p>
-        <p class="text-secondary">
-          <i class="bi bi-info-circle"></i>&nbsp;<span v-if="paymentConfirm.cost === 1">This credit</span><span v-else>These credits</span> will be refunded if you cancel the booking before the session begins.
-        </p>
-      </template>
-    </ConfirmModal>
-
-    <!-- Joined waitlist -->
-    <BsModal ref="waitlistModal" dialog-class="modal-dialog-centered">
-      <div class="modal-header bg-warning text-bg-warning">
-        <h5 class="modal-title"><i class="bi bi-hourglass-split"></i>&nbsp;Joined Waitlist</h5>
-        <button type="button" class="btn-close text-bg-warning" data-bs-dismiss="modal" aria-label="Close"></button>
-      </div>
-      <div v-if="waitlistJoined" class="modal-body">
-        <p class="text-center fs-5">You have joined the waiting list at position</p>
-        <p class="text-center fs-1">{{ waitlistJoined.rank }}</p>
-        <hr>
-        <p class="text-secondary">If a space becomes available for you, it will be booked automatically and you will be notified by email.</p>
-        <p v-if="waitlistJoined.cost > 0" class="text-secondary">
-          <strong>NB:</strong> You must have a valid membership or sufficient Pay As You Go credits, otherwise the booking will fail and you will lose your waiting list place.
-        </p>
-      </div>
-      <div class="modal-footer">
-        <button type="button" class="btn btn-primary" data-bs-dismiss="modal">Got it!</button>
-      </div>
-    </BsModal>
-
-    <!-- Session feedback -->
-    <BsModal ref="feedbackModal" dialog-class="modal-dialog-centered">
-      <div class="modal-header bg-primary">
-        <h5 class="modal-title">Your Feedback</h5>
-        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
-      </div>
-      <div class="modal-body">
-        <p v-if="feedback.session">
-          Please provide your feedback for {{ feedback.session.session_type.name }} session
-          <span v-if="feedback.session.trainer">led by {{ feedback.session.trainer.name }}</span>
-          on {{ displayFullDate(feedback.session.datetime) }} at {{ displayVenueTime(feedback.session.datetime) }}.
-        </p>
-        <form @submit.prevent="saveSessionFeedback">
-          <label for="sessionRating" class="form-label">Rating:</label>
-          <select id="sessionRating" v-model="feedback.rating" class="form-control">
-            <option :value="5">★★★★★ 😁</option>
-            <option :value="4">★★★★ 😀</option>
-            <option :value="3">★★★ 😐</option>
-            <option :value="2">★★ 🙁</option>
-            <option :value="1">★ 😥</option>
-          </select>
-          <label for="sessionFeedbackComment" class="form-label">Comments:</label>
-          <textarea id="sessionFeedbackComment" v-model="feedback.comment" class="form-control" rows="5"></textarea>
-        </form>
-        <div class="alert alert-secondary my-2">
-          <i class="bi bi-info-circle"></i>&nbsp;Ratings and comments can be viewed anonymously by the session trainer and by admins. If you would like your name to be known, sign your comment.
-        </div>
-        <div v-if="feedback.error" class="alert alert-danger my-2"><i class="bi bi-exclamation-triangle-fill"></i> {{ feedback.error }}</div>
-      </div>
-      <div class="modal-footer">
-        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
-        <button type="button" class="btn btn-primary" @click="saveSessionFeedback">Save changes</button>
-      </div>
-    </BsModal>
+    <!-- Booking, waitlist, feedback and delete dialogs -->
+    <SessionActionDialogs ref="dialogs" @changed="loadSessions" @deleted="loadSessions" />
   </div>
 </template>
 
@@ -253,17 +179,16 @@
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import {
-  addDays, bookSession, cancelBooking, deleteSession, displayDate, displayDateRange, displayFullDate, displayLongDate, displayRelativeDay,
-  displayVenueDate, displayVenueTime, getUserRecord, isPast, isSameDay, joinWaitlist, leaveWaitlist, listPolls, listPosts, listSessions,
-  markPostRead, postLocation, saveFeedback, startOfDay, startOfWeek, WEATHER_CREDIT, type PollWithVotes, type PostSummary, type Session, type UserRecord
+  addDays, displayDate, displayDateRange, displayFullDate, displayLongDate, displayRelativeDay, displayVenueDate, displayVenueTime,
+  getUserRecord, isPast, isSameDay, listPolls, listPosts, listSessions, markPostRead, postLocation, startOfDay, startOfWeek, WEATHER_CREDIT,
+  type PollWithVotes, type PostSummary, type Session, type UserRecord
 } from '@pfnext/shared'
 import BookingCountPill from '@/components/BookingCountPill.vue'
 import FreeSessionPill from '@/components/FreeSessionPill.vue'
 import LocationName from '@/components/LocationName.vue'
-import BsModal from '@/components/BsModal.vue'
-import ConfirmModal from '@/components/ConfirmModal.vue'
 import PagerBar from '@/components/PagerBar.vue'
 import PageTitle from '@/components/PageTitle.vue'
+import SessionActionDialogs from '@/components/SessionActionDialogs.vue'
 import SessionControls from '@/components/SessionControls.vue'
 import SessionRatings from '@/components/SessionRatings.vue'
 import TrainerName from '@/components/TrainerName.vue'
@@ -274,7 +199,7 @@ import { useNow } from '@/composables/useNow'
 import { usePagedWindow } from '@/composables/usePagedWindow'
 import { useQueryState } from '@/composables/useQueryState'
 import { useSwipe } from '@/composables/useSwipe'
-import { loginRoute } from '@/router'
+import { loginRoute, sessionRoute } from '@/router'
 import { user } from '@/stores/auth'
 import { tryApi } from '@/stores/apiError'
 import { sanitizeHtml } from '@/app/sanitize'
@@ -319,20 +244,7 @@ const weekPager = usePagedWindow(4, 0)
 const dayPager = usePagedWindow(3, 0)
 const pager = computed(() => (daily.value ? dayPager : weekPager))
 
-const deletingSession = ref<Session | null>(null)
-const paymentConfirm = ref<{ session: Session; cost: number } | null>(null)
-const waitlistJoined = ref<{ rank: number; cost: number } | null>(null)
-const feedback = reactive<{ session: Session | null; rating: number | null; comment: string; error: string | null }>({
-  session: null,
-  rating: null,
-  comment: '',
-  error: null
-})
-
-const deleteModal = ref<InstanceType<typeof ConfirmModal> | null>(null)
-const creditsModal = ref<InstanceType<typeof ConfirmModal> | null>(null)
-const waitlistModal = ref<InstanceType<typeof BsModal> | null>(null)
-const feedbackModal = ref<InstanceType<typeof BsModal> | null>(null)
+const dialogs = ref<InstanceType<typeof SessionActionDialogs> | null>(null)
 
 const today = startOfDay(new Date())
 const currentWeekStart = startOfWeek(today)
@@ -519,104 +431,6 @@ function selectPeriod(offset: number) {
 // One period on (or back), sliding the pager's block along if needed
 function page(step: number) {
   pager.value.jumpTo(pager.value.offset.value + step)
-}
-
-// Booking actions, passed to every SessionControls as listeners
-const controlHandlers = {
-  onBook: (session: Session) => book(session, 0),
-  onCancel: cancel,
-  onJoinWaitlist: join,
-  onLeaveWaitlist: leave,
-  onFeedback: openFeedback,
-  onDelete: (session: Session) => {
-    deletingSession.value = session
-    deleteModal.value?.show()
-  }
-}
-
-async function book(session: Session, creditsUsed: number) {
-  const result = await tryApi(() => bookSession(user.value!.id, session.id, creditsUsed, session.cost))
-  if (!result) {
-    return
-  }
-  if (result.outcome === 'credits_required') {
-    paymentConfirm.value = { session, cost: result.cost }
-    creditsModal.value?.show()
-  } else {
-    session.booking_count++
-    session.booked = true
-  }
-}
-
-function confirmCredits() {
-  if (paymentConfirm.value) {
-    void book(paymentConfirm.value.session, paymentConfirm.value.cost)
-  }
-}
-
-async function cancel(session: Session) {
-  const done = await tryApi(async () => {
-    await cancelBooking(user.value!.id, session.id)
-    return true
-  })
-  if (done) {
-    session.booking_count--
-    session.booked = false
-  }
-}
-
-async function join(session: Session) {
-  const entry = await tryApi(() => joinWaitlist(user.value!.id, session.id))
-  if (entry) {
-    waitlistJoined.value = { rank: entry.rank, cost: session.cost }
-    waitlistModal.value?.show()
-    await loadSessions()
-  }
-}
-
-async function leave(session: Session) {
-  const done = await tryApi(async () => {
-    await leaveWaitlist(user.value!.id, session.id)
-    return true
-  })
-  if (done) {
-    await loadSessions()
-  }
-}
-
-async function deleteSelected() {
-  if (!deletingSession.value) {
-    return
-  }
-  const done = await tryApi(async () => {
-    await deleteSession(deletingSession.value!.id)
-    return true
-  })
-  if (done) {
-    await loadSessions()
-  }
-}
-
-function openFeedback(session: Session) {
-  feedback.session = session
-  feedback.rating = session.rating
-  feedback.comment = session.comment ?? ''
-  feedback.error = null
-  feedbackModal.value?.show()
-}
-
-async function saveSessionFeedback() {
-  if (!feedback.session || feedback.rating === null) {
-    feedback.error = 'Please choose a rating'
-    return
-  }
-  try {
-    await saveFeedback(feedback.session.id, user.value!.id, { rating: feedback.rating, comment: feedback.comment })
-    feedbackModal.value?.hide()
-    await loadSessions()
-  } catch (error) {
-    feedback.error = error instanceof Error ? error.message : String(error)
-  }
 }
 
 // A bookmarked or emailed ?week= or ?day= opens on that period, whichever
