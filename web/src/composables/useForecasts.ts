@@ -1,9 +1,13 @@
-// Weather forecasts for the locations of the sessions on show. Each location's
+// Weather forecasts for where the sessions on show are held. Each place's
 // forecast is asked for once the sessions have arrived, separately from them,
 // so the session list never waits on the weather; a forecast that fails to
 // load just leaves its sessions without an indicator, and no error is shown.
+// Sessions at the same place share a forecast, asked for through any one of
+// them.
 import { computed, reactive, watch, type Ref } from 'vue'
-import { forecastPeriodAt, getLocationForecast, type Forecast, type ForecastPeriod, type Session } from '@pfnext/shared'
+import {
+  forecastPeriodAt, getSessionForecast, sessionPlace, type Forecast, type ForecastPeriod, type Session
+} from '@pfnext/shared'
 
 // MET Norway's forecasts reach about nine days ahead
 const FORECAST_RANGE_MILLIS = 10 * 24 * 60 * 60 * 1000
@@ -17,8 +21,9 @@ interface Loaded {
 }
 
 export function useForecasts(sessions: Ref<Session[]>) {
-  const loaded = reactive(new Map<number, Loaded>())
-  const loading = new Set<number>()
+  // By sessionPlace
+  const loaded = reactive(new Map<string, Loaded>())
+  const loading = new Set<string>()
 
   function isUpcoming(session: Session, now: number): boolean {
     const time = new Date(session.datetime).getTime()
@@ -27,40 +32,39 @@ export function useForecasts(sessions: Ref<Session[]>) {
 
   function load() {
     const now = Date.now()
-    const locationIds = new Set(
-      sessions.value.filter((session) => isUpcoming(session, now)).flatMap((session) => locationId(session) ?? [])
-    )
-    for (const id of locationIds) {
-      const previous = loaded.get(id)
-      if (loading.has(id) || (previous && now - previous.at < RELOAD_AFTER_MILLIS)) {
+    // One upcoming session at each place
+    const places = new Map<string, number>()
+    for (const session of sessions.value) {
+      const place = sessionPlace(session)
+      if (place !== null && isUpcoming(session, now) && !places.has(place)) {
+        places.set(place, session.id)
+      }
+    }
+    for (const [place, sessionId] of places) {
+      const previous = loaded.get(place)
+      if (loading.has(place) || (previous && now - previous.at < RELOAD_AFTER_MILLIS)) {
         continue
       }
-      loading.add(id)
-      getLocationForecast(id)
+      loading.add(place)
+      getSessionForecast(sessionId)
         .then(
-          (forecast) => loaded.set(id, { forecast, at: Date.now() }),
+          (forecast) => loaded.set(place, { forecast, at: Date.now() }),
           // Keep any forecast we already have
-          () => loaded.set(id, { forecast: previous?.forecast ?? null, at: Date.now() })
+          () => loaded.set(place, { forecast: previous?.forecast ?? null, at: Date.now() })
         )
-        .finally(() => loading.delete(id))
+        .finally(() => loading.delete(place))
     }
   }
 
   watch(sessions, load, { immediate: true })
 
-  // Forecasts are asked for by location table id, so a session whose
-  // location is not (or no longer) in the table has none
-  function locationId(session: Session): number | null {
-    return session.location?.id ?? null
-  }
-
   // The forecast for the time of an upcoming session, or null
   function periodFor(session: Session): ForecastPeriod | null {
-    const id = locationId(session)
-    if (id === null || !isUpcoming(session, Date.now())) {
+    const place = sessionPlace(session)
+    if (place === null || !isUpcoming(session, Date.now())) {
       return null
     }
-    const forecast = loaded.get(id)?.forecast
+    const forecast = loaded.get(place)?.forecast
     return forecast ? forecastPeriodAt(forecast, session.datetime) : null
   }
 

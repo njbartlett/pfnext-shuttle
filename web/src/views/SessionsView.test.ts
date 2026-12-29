@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, type BaseWrapper, type DOMWrapper, type VueWrapper } from '@vue/test-utils'
 import type { Router } from 'vue-router'
 import {
-  ApiError, bookSession, cancelBooking, getLocationForecast, getUserRecord, joinWaitlist, listPolls, listPosts, listSessions, markPostRead,
+  ApiError, bookSession, cancelBooking, getSessionForecast, getUserRecord, joinWaitlist, listPolls, listPosts, listSessions, markPostRead,
   type Forecast, type Session
 } from '@pfnext/shared'
 import SessionsView from './SessionsView.vue'
@@ -598,10 +598,10 @@ describe('SessionsView weather', () => {
 
   it('shows the icon and temperature for an upcoming session, with the credit', async () => {
     vi.mocked(listSessions).mockResolvedValue([makeSession()])
-    vi.mocked(getLocationForecast).mockResolvedValue(FORECAST)
+    vi.mocked(getSessionForecast).mockResolvedValue(FORECAST)
     await mountSessions()
 
-    expect(getLocationForecast).toHaveBeenCalledExactlyOnceWith(makeSession().location!.id)
+    expect(getSessionForecast).toHaveBeenCalledExactlyOnceWith(makeSession().id)
     const indicator = card().find('.weather-indicator')
     expect(indicator.find('i').classes()).toContain('bi-cloud-drizzle')
     expect(indicator.text()).toBe('Light rain\u00a015°C')
@@ -613,13 +613,13 @@ describe('SessionsView weather', () => {
     await flushPromises()
     expect(indicators()).toHaveLength(1)
     expect(indicators()[0].text()).toBe('Light rain\u00a015°C')
-    expect(getLocationForecast).toHaveBeenCalledTimes(1)
+    expect(getSessionForecast).toHaveBeenCalledTimes(1)
   })
 
   it('shows the sessions without waiting for the forecast', async () => {
     vi.mocked(listSessions).mockResolvedValue([makeSession()])
     let resolveForecast: (forecast: Forecast) => void = () => undefined
-    vi.mocked(getLocationForecast).mockReturnValue(new Promise((resolve) => (resolveForecast = resolve)))
+    vi.mocked(getSessionForecast).mockReturnValue(new Promise((resolve) => (resolveForecast = resolve)))
     await mountSessions()
 
     expect(card().text()).toContain('10:00 HIIT')
@@ -633,7 +633,7 @@ describe('SessionsView weather', () => {
 
   it('leaves out the weather, without an error, when the forecast fails', async () => {
     vi.mocked(listSessions).mockResolvedValue([makeSession()])
-    vi.mocked(getLocationForecast).mockRejectedValue(new ApiError(503, 'error', 'weather forecast unavailable'))
+    vi.mocked(getSessionForecast).mockRejectedValue(new ApiError(503, 'error', 'weather forecast unavailable'))
     await mountSessions()
 
     expect(card().text()).toContain('10:00 HIIT')
@@ -649,15 +649,31 @@ describe('SessionsView weather', () => {
     ])
     await mountSessions()
 
-    expect(getLocationForecast).not.toHaveBeenCalled()
+    expect(getSessionForecast).not.toHaveBeenCalled()
   })
 
-  it('asks for no forecast for a session whose location is no longer in the location table', async () => {
-    vi.mocked(listSessions).mockResolvedValue([makeSession({ location: { ...LOCATION, id: null } })])
+  it('asks once for each place, whether or not its location is in the location table', async () => {
+    const elsewhere = { ...LOCATION, id: null, name: 'Piccadilly Gardens', latitude: 53.4794, longitude: -2.2453 }
+    vi.mocked(listSessions).mockResolvedValue([
+      makeSession({ id: 1, datetime: '2025-06-05T08:00:00Z' }),
+      makeSession({ id: 2, datetime: '2025-06-05T09:00:00Z' }),
+      makeSession({ id: 3, datetime: '2025-06-05T09:00:00Z', location: elsewhere }),
+      // Somewhere at the same place, though not from the table
+      makeSession({ id: 4, datetime: '2025-06-05T10:00:00Z', location: { ...elsewhere, name: 'Manchester' } })
+    ])
+    vi.mocked(getSessionForecast).mockResolvedValue(FORECAST)
+    await mountSessions()
+
+    expect(vi.mocked(getSessionForecast).mock.calls).toEqual([[1], [3]])
+    expect(indicators()).toHaveLength(3)
+  })
+
+  it('asks for no forecast for a session whose location has no coordinates', async () => {
+    vi.mocked(listSessions).mockResolvedValue([makeSession({ location: { ...LOCATION, latitude: null, longitude: null } })])
     await mountSessions()
 
     expect(card().text()).toContain('Oak Hill Park')
-    expect(getLocationForecast).not.toHaveBeenCalled()
+    expect(getSessionForecast).not.toHaveBeenCalled()
     expect(indicators()).toHaveLength(0)
   })
 })

@@ -2,7 +2,7 @@
 // Norway. Forecasts reach about nine days ahead, hourly for the first two or
 // three days and six-hourly after that.
 import { apiRequest } from './api'
-import type { Forecast, ForecastPeriod } from './types'
+import type { Forecast, ForecastPeriod, Session } from './types'
 
 // MET's data is licensed CC BY 4.0, which asks for this credit wherever it is
 // shown
@@ -13,10 +13,23 @@ export const WEATHER_CREDIT = {
   licenceUrl: 'https://creativecommons.org/licenses/by/4.0/'
 }
 
-// Rejects with an ApiError: 404 for a location with no coordinates, 503 when
-// there is no forecast to be had
-export async function getLocationForecast(locationId: number): Promise<Forecast> {
-  return apiRequest<Forecast>(`/locations/${locationId}/forecast`)
+// The forecast for where a session is held. Sessions at the same place
+// (sessionPlace) get the same forecast. Rejects with an ApiError: 404 for a
+// session whose location has no coordinates, 503 when there is no forecast to
+// be had
+export async function getSessionForecast(sessionId: number): Promise<Forecast> {
+  return apiRequest<Forecast>(`/sessions/${sessionId}/forecast`)
+}
+
+// A key for where a session is held, the same for every session at the same
+// coordinates (to MET Norway's precision of four decimal places), or null if
+// its location has none
+export function sessionPlace(session: Session): string | null {
+  const location = session.location
+  if (location?.latitude == null || location.longitude == null) {
+    return null
+  }
+  return `${location.latitude.toFixed(4)},${location.longitude.toFixed(4)}`
 }
 
 // The forecast period that `datetime` falls in, or null if it is outside the

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import type { Forecast } from './types'
-import { displayTemperature, forecastPeriodAt, weatherSymbol } from './weather'
+import type { Forecast, Session, SessionLocation } from './types'
+import { displayTemperature, forecastPeriodAt, sessionPlace, weatherSymbol } from './weather'
 
 function period(start: string, hours: number, symbol_code: string) {
   return { start, hours, symbol_code, air_temperature: 7.4, wind_speed: 3, precipitation_amount: 0 }
@@ -61,5 +61,23 @@ describe('displayTemperature', () => {
     expect(displayTemperature(7.5)).toBe('8°C')
     expect(displayTemperature(-0.4)).toBe('0°C')
     expect(displayTemperature(-3.6)).toBe('-4°C')
+  })
+})
+
+describe('sessionPlace', () => {
+  const location: SessionLocation = {
+    id: 1, name: 'Oak Hill Park', address: '', url: null, latitude: 51.6384, longitude: -0.1561, timezone: 'Europe/London'
+  }
+  const at = (location: SessionLocation | null) => sessionPlace({ location } as Session)
+
+  it('is the same for the same coordinates, to four decimal places', () => {
+    expect(at(location)).toBe('51.6384,-0.1561')
+    expect(at({ ...location, id: null, name: 'Elsewhere', latitude: 51.63841 })).toBe('51.6384,-0.1561')
+    expect(at({ ...location, latitude: 51.6385 })).not.toBe(at(location))
+  })
+
+  it('is null without coordinates', () => {
+    expect(at(null)).toBeNull()
+    expect(at({ ...location, latitude: null, longitude: null })).toBeNull()
   })
 })

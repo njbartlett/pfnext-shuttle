@@ -54,7 +54,7 @@ fn failure_retry() -> Duration { Duration::minutes(10) }
 fn max_staleness() -> Duration { Duration::hours(24) }
 
 pub fn routes() -> Vec<Route> {
-    routes![location_forecast]
+    routes![location_forecast, session_forecast]
 }
 
 /// A location's forecast, from now until the end of MET's forecast (about 9
@@ -399,8 +399,11 @@ pub struct Cacheable<R> {
     cache_control: Header<'static>,
 }
 
-/// The weather forecast for a location. 404 if the location does not exist or
-/// has no coordinates, 503 if no forecast is to be had just now.
+/// The weather forecast for a location in the location table. 404 if the
+/// location does not exist or has no coordinates, 503 if no forecast is to be
+/// had just now. Kept for older clients: the website asks by session
+/// (session_forecast), which also covers sessions whose location is not in the
+/// table.
 #[get("/locations/<location_id>/forecast")]
 async fn location_forecast(
     pool: &State<PgPool>, weather: &State<Weather>, location_id: i32
@@ -415,6 +418,33 @@ async fn location_forecast(
         Some((Some(latitude), Some(longitude))) => (latitude, longitude),
         Some(_) => return Err(ApiError::new(Status::NotFound, format!("location id {location_id} has no coordinates"))),
     };
+    forecast_response(weather, latitude, longitude).await
+}
+
+/// The weather forecast for where a session is held, from the coordinates the
+/// session keeps for its location; sessions at the same place share one
+/// forecast. Anyone can ask, as anyone can view a session. 404 if the session
+/// does not exist or its location has no coordinates, 503 if no forecast is to
+/// be had just now.
+#[get("/sessions/<session_id>/forecast")]
+async fn session_forecast(
+    pool: &State<PgPool>, weather: &State<Weather>, session_id: i64
+) -> Result<Cacheable<Json<Forecast>>, ApiError> {
+    let coordinates: Option<(Option<f64>, Option<f64>)> =
+        sqlx::query_as("SELECT location_latitude, location_longitude FROM session WHERE id = $1")
+            .bind(session_id)
+            .fetch_optional(pool.inner())
+            .await
+            .map_err(|e| ApiError::new(Status::InternalServerError, e.to_string()))?;
+    let (latitude, longitude) = match coordinates {
+        None => return Err(ApiError::new(Status::NotFound, format!("session id {session_id} not found"))),
+        Some((Some(latitude), Some(longitude))) => (latitude, longitude),
+        Some(_) => return Err(ApiError::new(Status::NotFound, format!("session id {session_id} has no location coordinates"))),
+    };
+    forecast_response(weather, latitude, longitude).await
+}
+
+async fn forecast_response(weather: &Weather, latitude: f64, longitude: f64) -> Result<Cacheable<Json<Forecast>>, ApiError> {
     let forecast = weather.forecast(latitude, longitude).await
         .ok_or_else(|| ApiError::new(Status::ServiceUnavailable, "weather forecast unavailable"))?;
     Ok(Cacheable {
@@ -708,5 +738,47 @@ mod tests {
         let err = location_forecast(State::from(&pool), State::from(&weather), trent_park).await.err().unwrap();
         assert_eq!(Status::ServiceUnavailable, err.0);
         assert_eq!(FetchRequest { latitude: 51.6582, longitude: -0.1459, if_modified_since: None }, met.requests()[1]);
+    }
+
+    #[sqlx::test(fixtures("../schema.sql", "fixtures/users.sql", "fixtures/sessions.sql"))]
+    async fn test_session_forecast(pool: PgPool) {
+        let met = FakeMet::new();
+        let weather = met.weather();
+        set_timestamp_rfc3339("2026-12-15T10:00:00Z");
+        let session_id: i64 = sqlx::query_scalar("SELECT id FROM session").fetch_one(&pool).await.unwrap();
+        let set_position = |latitude: Option<f64>, longitude: Option<f64>| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query("UPDATE session SET location_latitude = $1, location_longitude = $2 WHERE id = $3")
+                    .bind(latitude).bind(longitude).bind(session_id).execute(&pool).await.unwrap();
+            }
+        };
+
+        // The session's own coordinates are used, not its location's
+        sqlx::query("UPDATE location SET latitude = 0, longitude = 0").execute(&pool).await.unwrap();
+        met.respond(modified("Tue, 15 Dec 2026 10:00:00 GMT", "2026-12-15T10:30:00Z"));
+        let response = session_forecast(State::from(&pool), State::from(&weather), session_id).await.unwrap();
+        assert_eq!(4, response.inner.periods.len());
+        assert_eq!("public, max-age=600", response.cache_control.value());
+        assert_eq!(vec![request(None)], met.requests());
+
+        // Somewhere not in the location table
+        set_position(Some(53.4794), Some(-2.2453)).await;
+        sqlx::query("UPDATE session SET location = NULL, location_name = 'Piccadilly Gardens' WHERE id = $1")
+            .bind(session_id).execute(&pool).await.unwrap();
+        met.respond(Err("HTTP status 503".to_string()));
+        let err = session_forecast(State::from(&pool), State::from(&weather), session_id).await.err().unwrap();
+        assert_eq!(Status::ServiceUnavailable, err.0);
+        assert_eq!(FetchRequest { latitude: 53.4794, longitude: -2.2453, if_modified_since: None }, met.requests()[1]);
+
+        // No coordinates
+        set_position(None, None).await;
+        let err = session_forecast(State::from(&pool), State::from(&weather), session_id).await.err().unwrap();
+        assert_eq!((Status::NotFound, format!("session id {session_id} has no location coordinates")), (err.0, err.1.message));
+
+        // No such session
+        let err = session_forecast(State::from(&pool), State::from(&weather), session_id + 1).await.err().unwrap();
+        assert_eq!(Status::NotFound, err.0);
+        assert_eq!(2, met.requests().len());
     }
 }

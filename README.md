@@ -54,7 +54,7 @@ The repository is called `pfnext-shuttle` because the project started on
 | `activities.rs` | Activity logging and challenges |
 | `polls.rs` | Polls and votes |
 | `blog.rs` | Blog posts API, post pages with Open Graph tags, image uploads |
-| `weather.rs` | `GET /api/locations/<id>/forecast`: MET Norway forecasts for locations with coordinates, cached in memory only |
+| `weather.rs` | `GET /api/sessions/<id>/forecast`: MET Norway forecasts for where a session is held, from the coordinates it keeps, cached in memory only. `GET /api/locations/<id>/forecast` gives the same for a location in the table, for older clients |
 | `notifications.rs` | Sending email over SMTP. Email bodies are the `src/*_email.txt` templates |
 | `transaction_log.rs`, `unauthorized_log.rs` | Audit and security logging |
 | `backup.rs` | `GET /api/backup`, a JSON dump of the core tables (admin only) |
