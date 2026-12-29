@@ -10,6 +10,7 @@ use sqlx::postgres::PgRow;
 use sqlx::{query, query_as, query_scalar, Error, FromRow, PgPool, Postgres, QueryBuilder, Row};
 
 use crate::common::{parse_opt_date, to_internal_server_err};
+use crate::locations::LocationDetails;
 use crate::loginsession::LoginSession;
 use crate::transaction_log::append_log;
 
@@ -20,7 +21,6 @@ pub fn routes() -> Vec<Route> {
         create_session,
         create_sessions_batch,
         delete_session,
-        list_locations,
         list_session_types,
         update_session,
     ]
@@ -54,20 +54,6 @@ struct SessionTrainer {
     #[serde(skip_serializing_if = "Option::is_none")]
     email: Option<String>,
     url: Option<String>
-}
-
-/// A location in the location table: one of the places sessions are usually
-/// held, for choosing a session's location from
-#[derive(FromRow, Serialize, Clone, Debug, PartialEq)]
-pub struct LocationPreset {
-    pub id: i32,
-    pub name: String,
-    pub address: String,
-    pub url: Option<String>,
-    pub latitude: Option<f64>,
-    pub longitude: Option<f64>,
-    /// IANA time zone name, e.g. "Europe/London"
-    pub timezone: String
 }
 
 /// Where a session is held. The session keeps its own copy of these details
@@ -219,7 +205,7 @@ struct NewSession {
     location_id: Option<i32>,
     /// Somewhere not in the location table, instead of location_id
     #[serde(default)]
-    location: Option<NewSessionLocation>,
+    location: Option<LocationDetails>,
     trainer_id: Option<i64>,
     max_bookings: Option<i64>,
     /// The fewest bookings the session should have. Optional so that older
@@ -231,59 +217,6 @@ struct NewSession {
     notes: Option<String>,
     cost: i16,
     booking_deadline_mins: i64
-}
-
-/// Where a session is held, when it is not in the location table
-#[derive(Deserialize, Debug, Clone)]
-struct NewSessionLocation {
-    name: String,
-    #[serde(default)]
-    address: Option<String>,
-    #[serde(default)]
-    url: Option<String>,
-    latitude: f64,
-    longitude: f64,
-    /// IANA time zone name, e.g. "Europe/London"
-    timezone: String
-}
-
-const MAX_LOCATION_NAME_CHARS: usize = 255;
-const MAX_LOCATION_ADDRESS_CHARS: usize = 1023;
-
-impl NewSessionLocation {
-    /// With text trimmed, and blank optional text left out
-    fn normalized(&self) -> Self {
-        let optional = |text: &Option<String>| text.as_deref().map(str::trim).filter(|t| !t.is_empty()).map(str::to_string);
-        NewSessionLocation {
-            name: self.name.trim().to_string(),
-            address: optional(&self.address),
-            url: optional(&self.url),
-            timezone: self.timezone.trim().to_string(),
-            ..*self
-        }
-    }
-
-    fn validate(&self) -> Result<(), String> {
-        let location = self.normalized();
-        if location.name.is_empty() || location.name.chars().count() > MAX_LOCATION_NAME_CHARS {
-            return Err(format!("The location's name must have 1 to {MAX_LOCATION_NAME_CHARS} characters."));
-        }
-        if location.address.is_some_and(|a| a.chars().count() > MAX_LOCATION_ADDRESS_CHARS) {
-            return Err(format!("The location's address must have at most {MAX_LOCATION_ADDRESS_CHARS} characters."));
-        }
-        if let Some(url) = &location.url {
-            if !reqwest::Url::parse(url).is_ok_and(|u| matches!(u.scheme(), "http" | "https")) {
-                return Err(format!("The location's link must be a web address starting http:// or https://, not '{url}'."));
-            }
-        }
-        if !(-90.0..=90.0).contains(&location.latitude) || !(-180.0..=180.0).contains(&location.longitude) {
-            return Err("The location's latitude must be from -90 to 90, and its longitude from -180 to 180.".to_string());
-        }
-        if location.timezone.parse::<chrono_tz::Tz>().is_err() {
-            return Err(format!("Unknown time zone '{}'.", location.timezone));
-        }
-        Ok(())
-    }
 }
 
 /// The minimum number of bookings for a new paid session that does not give one
@@ -353,7 +286,7 @@ type CustomLocationColumns = (Option<String>, Option<String>, Option<String>, Op
 
 impl NewSession {
     fn custom_location_columns(&self) -> CustomLocationColumns {
-        match self.location.as_ref().map(NewSessionLocation::normalized) {
+        match self.location.as_ref().map(LocationDetails::normalized) {
             Some(l) => (Some(l.name), l.address, l.url, Some(l.latitude), Some(l.longitude), Some(l.timezone)),
             None => (None, None, None, None, None, None),
         }
@@ -740,15 +673,6 @@ async fn update_session(
     Ok(NoContent)
 }
 
-#[get("/locations")]
-async fn list_locations(pool: &State<PgPool>) -> Result<Json<Vec<LocationPreset>>, ApiError> {
-    query_as("SELECT id, name, address, url, latitude, longitude, timezone FROM location")
-        .fetch_all(pool.inner())
-        .await
-        .map_err(|e| ApiError::new(Status::InternalServerError, e.to_string()))
-        .map(|v| Json(v))
-}
-
 #[get("/session_types?<deprecated>")]
 async fn list_session_types(pool: &State<PgPool>, deprecated: Option<bool>) -> Result<Json<Vec<SessionType>>, ApiError> {
     let mut qb: QueryBuilder<Postgres> = QueryBuilder::new("SELECT id, name, requires_trainer, cost, deprecated FROM session_type");
@@ -772,7 +696,8 @@ mod tests {
     use rocket::serde::json::{serde_json, Json};
     use rocket::State;
     use sqlx::{query, query_as, query_scalar, AssertSqlSafe, PgPool, Postgres};
-    use crate::{loginsession::{LoginSession, Roles}, sessions::{create_session, create_sessions_batch, delete_session, get_session, list_sessions, update_session, NewSession, NewSessionLocation, SessionLocation, DEFAULT_MIN_BOOKINGS_FREE, DEFAULT_MIN_BOOKINGS_PAID}, users::UserLoginRecord};
+    use crate::locations::LocationDetails;
+    use crate::{loginsession::{LoginSession, Roles}, sessions::{create_session, create_sessions_batch, delete_session, get_session, list_sessions, update_session, NewSession, SessionLocation, DEFAULT_MIN_BOOKINGS_FREE, DEFAULT_MIN_BOOKINGS_PAID}, users::UserLoginRecord};
 
     #[sqlx::test(fixtures("../schema.sql"))]
     async fn browse_sessions_not_logged_in(pool: PgPool) {
@@ -1176,7 +1101,7 @@ mod tests {
             async move { query_scalar::<_, i64>("SELECT MAX(id) FROM session").fetch_one(&pool).await.unwrap() }
         };
         let oak_hill: i32 = query_scalar("SELECT id FROM location WHERE name = 'Oak Hill Park'").fetch_one(&pool).await.unwrap();
-        let gardens = NewSessionLocation {
+        let gardens = LocationDetails {
             name: " Piccadilly Gardens ".to_string(),
             address: Some("Piccadilly Gardens, Manchester, United Kingdom".to_string()),
             url: Some("  ".to_string()),
@@ -1184,7 +1109,7 @@ mod tests {
             longitude: -2.2369,
             timezone: "Europe/London".to_string(),
         };
-        let at = |datetime: &str, location_id: Option<i32>, location: Option<NewSessionLocation>| NewSession {
+        let at = |datetime: &str, location_id: Option<i32>, location: Option<LocationDetails>| NewSession {
             location_id, location, ..new_session_row(datetime, 1, Some(trainer.id))
         };
         let gardens_location = SessionLocation {
@@ -1205,7 +1130,7 @@ mod tests {
         // Moved to a location in the table, and back, by updates
         update_session(State::from(&pool), login(), id, Json(at("2025-06-01T08:00:00Z", Some(oak_hill), None))).await.unwrap();
         assert_eq!(Some((Some(oak_hill), "Oak Hill Park".to_string())), location_of(id).await.map(|l| (l.id, l.name)));
-        let elsewhere = NewSessionLocation { name: "Dublin".to_string(), address: None, url: Some("https://example.org/dublin".to_string()),
+        let elsewhere = LocationDetails { name: "Dublin".to_string(), address: None, url: Some("https://example.org/dublin".to_string()),
             latitude: 53.3498, longitude: -6.2603, timezone: "Europe/Dublin".to_string() };
         update_session(State::from(&pool), login(), id, Json(at("2025-06-01T08:00:00Z", None, Some(elsewhere)))).await.unwrap();
         assert_eq!(Some(SessionLocation { id: None, name: "Dublin".to_string(), address: "".to_string(), url: Some("https://example.org/dublin".to_string()),
@@ -1223,14 +1148,14 @@ mod tests {
         // Refused
         for (location_id, location, message) in [
             (Some(oak_hill), Some(gardens.clone()), "Give either location_id or location, not both."),
-            (None, Some(NewSessionLocation { name: "  ".to_string(), ..gardens.clone() }), "The location's name must have 1 to 255 characters."),
-            (None, Some(NewSessionLocation { name: "x".repeat(256), ..gardens.clone() }), "The location's name must have 1 to 255 characters."),
-            (None, Some(NewSessionLocation { address: Some("x".repeat(1024)), ..gardens.clone() }), "The location's address must have at most 1023 characters."),
-            (None, Some(NewSessionLocation { url: Some("javascript:alert(1)".to_string()), ..gardens.clone() }),
+            (None, Some(LocationDetails { name: "  ".to_string(), ..gardens.clone() }), "The location's name must have 1 to 255 characters."),
+            (None, Some(LocationDetails { name: "x".repeat(256), ..gardens.clone() }), "The location's name must have 1 to 255 characters."),
+            (None, Some(LocationDetails { address: Some("x".repeat(1024)), ..gardens.clone() }), "The location's address must have at most 1023 characters."),
+            (None, Some(LocationDetails { url: Some("javascript:alert(1)".to_string()), ..gardens.clone() }),
                 "The location's link must be a web address starting http:// or https://, not 'javascript:alert(1)'."),
-            (None, Some(NewSessionLocation { latitude: 90.5, ..gardens.clone() }), "The location's latitude must be from -90 to 90, and its longitude from -180 to 180."),
-            (None, Some(NewSessionLocation { longitude: f64::NAN, ..gardens.clone() }), "The location's latitude must be from -90 to 90, and its longitude from -180 to 180."),
-            (None, Some(NewSessionLocation { timezone: "Europe/Nowhere".to_string(), ..gardens.clone() }), "Unknown time zone 'Europe/Nowhere'."),
+            (None, Some(LocationDetails { latitude: 90.5, ..gardens.clone() }), "The location's latitude must be from -90 to 90, and its longitude from -180 to 180."),
+            (None, Some(LocationDetails { longitude: f64::NAN, ..gardens.clone() }), "The location's latitude must be from -90 to 90, and its longitude from -180 to 180."),
+            (None, Some(LocationDetails { timezone: "Europe/Nowhere".to_string(), ..gardens.clone() }), "Unknown time zone 'Europe/Nowhere'."),
         ] {
             let err = create_session(State::from(&pool), login(), Json(at("2025-06-03T08:00:00Z", location_id, location))).await.unwrap_err();
             assert_eq!((Status::BadRequest, message.to_string()), (err.0, err.1.message));

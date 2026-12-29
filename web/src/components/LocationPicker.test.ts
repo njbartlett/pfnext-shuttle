@@ -8,7 +8,7 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { ApiError, findPlaceAt, searchPlaces, type Place } from '@pfnext/shared'
 import LocationPicker from './LocationPicker.vue'
 import {
-  emptyPickedLocation, pickedFrom, pickedLocationError, timezoneAt, toNewSessionLocation, type PickedLocation
+  emptyPickedLocation, pickedFrom, pickedLocationError, timezoneAt, toLocationDetails, type PickedLocation
 } from './locationPicker'
 import { LOCATION } from '@/testing/fixtures'
 
@@ -191,10 +191,10 @@ describe('locationPicker helpers', () => {
   })
 
   it('makes the location to send, trimmed and with blanks left out', () => {
-    expect(toNewSessionLocation(complete)).toEqual({
+    expect(toLocationDetails(complete)).toEqual({
       name: 'Piccadilly Gardens', address: null, url: 'https://example.org', latitude: 53.48, longitude: -2.24, timezone: 'Europe/London'
     })
-    expect(() => toNewSessionLocation(emptyPickedLocation())).toThrow()
+    expect(() => toLocationDetails(emptyPickedLocation())).toThrow()
   })
 
   it('starts from a location without coordinates with no position', () => {

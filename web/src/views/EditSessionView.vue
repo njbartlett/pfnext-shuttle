@@ -132,7 +132,7 @@ import {
 } from '@pfnext/shared'
 import LocationPicker from '@/components/LocationPicker.vue'
 import {
-  emptyPickedLocation, pickedFrom, pickedLocationError, positionOf, toNewSessionLocation, type PickedLocation
+  emptyPickedLocation, pickedFrom, pickedLocationError, positionOf, toLocationDetails, type PickedLocation
 } from '@/components/locationPicker'
 import { useQueryState } from '@/composables/useQueryState'
 import { useReturnPath } from '@/composables/useReturnPath'
@@ -304,7 +304,7 @@ function toRequest(): NewSession {
     duration_mins: form.duration_mins ?? 0,
     session_type_id: form.session_type_id ?? 0,
     location_id: typeof form.location === 'number' ? form.location : null,
-    ...(form.location === 'other' ? { location: toNewSessionLocation(customLocation.value) } : {}),
+    ...(form.location === 'other' ? { location: toLocationDetails(customLocation.value) } : {}),
     trainer_id: form.trainer_id,
     cost: form.cost ?? 0,
     max_bookings: form.max_bookings_enabled ? form.max_bookings : null,

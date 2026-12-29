@@ -119,6 +119,12 @@ export const routes: RouteRecordRaw[] = [
   },
 
   // Admin pages, reached from the navbar's admin menu
+  {
+    path: '/locations_admin.html',
+    name: 'locations_admin',
+    component: () => import('@/views/LocationsAdminView.vue'),
+    meta: { title: 'Manage Locations', requiresLogin: true }
+  },
   { path: '/polls_admin.html', name: 'polls_admin', component: () => import('@/views/PollsAdminView.vue'), meta: { title: 'Manage Polls', requiresLogin: true } },
   { path: '/members.html', name: 'members', component: () => import('@/views/MembersView.vue'), meta: { title: 'Member Directory', requiresLogin: true } },
   { path: '/logs.html', name: 'logs', component: () => import('@/views/LogsView.vue'), meta: { title: 'Logs', requiresLogin: true } },

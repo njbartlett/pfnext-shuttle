@@ -110,9 +110,10 @@ export interface Session {
   booking_deadline: string
 }
 
-// Where a session is held when it is not in the location table, as sent to
-// save it. The server copies a location_id's details itself.
-export interface NewSessionLocation {
+// A location's details, as sent to save a location in the location table,
+// or a session held somewhere not in it (a session's location_id is copied
+// by the server itself)
+export interface LocationDetails {
   name: string
   address: string | null
   url: string | null
@@ -120,6 +121,19 @@ export interface NewSessionLocation {
   longitude: number
   // IANA time zone name, e.g. "Europe/London"
   timezone: string
+}
+
+// How many sessions are held at a location, in all and from now on
+export interface LocationUsage {
+  id: number
+  sessions: number
+  upcoming_sessions: number
+}
+
+// A location as updated, and how many upcoming sessions were changed with it
+export interface LocationUpdate {
+  location: LocationPreset
+  sessions_updated: number
 }
 
 // A place found by searching for it, or at a point on the map (src/places.rs)
@@ -139,7 +153,7 @@ export interface NewSession {
   /** A location in the location table; give this or location, not both */
   location_id: number | null
   /** Somewhere not in the location table */
-  location?: NewSessionLocation
+  location?: LocationDetails
   trainer_id: number | null
   max_bookings: number | null
   /** Left out, a new session gets the default minimum for its cost (3 if paid, 0 if free) and an updated one keeps its own */

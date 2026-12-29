@@ -28,6 +28,7 @@
             <ul class="dropdown-menu">
               <li><RouterLink class="dropdown-item" to="/edit_session.html"><i class="bi bi-plus-circle"></i>&nbsp;Create Sessions</RouterLink></li>
               <li><RouterLink class="dropdown-item" to="/bulk_sessions.html"><i class="bi bi-list-ol"></i>&nbsp;Create Multiple Sessions</RouterLink></li>
+              <li><RouterLink class="dropdown-item" to="/locations_admin.html"><i class="bi bi-geo-alt-fill"></i>&nbsp;Manage Locations</RouterLink></li>
               <li><RouterLink class="dropdown-item" to="/polls_admin.html"><i class="bi bi-card-checklist"></i>&nbsp;Manage Polls</RouterLink></li>
               <li><RouterLink class="dropdown-item" to="/members.html"><i class="bi bi-people-fill"></i>&nbsp;Members</RouterLink></li>
               <li><RouterLink class="dropdown-item" to="/loginlist.html"><i class="bi bi-person-lines-fill"></i>&nbsp;Logged-in Users</RouterLink></li>

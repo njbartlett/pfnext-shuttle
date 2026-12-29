@@ -33,6 +33,7 @@ mod config;
 mod geoip;
 mod transaction_log;
 mod unauthorized_log;
+mod locations;
 mod loginsession;
 mod min_bookings_job;
 #[cfg(test)]
@@ -141,6 +142,7 @@ async fn build_rocket() -> Rocket<Build> {
         bookings::routes(),
         loginsession::routes(),
         sessions::routes(),
+        locations::routes(),
         users::routes(),
         transaction_log::routes(),
         backup::routes(),

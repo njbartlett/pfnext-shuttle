@@ -49,7 +49,8 @@ The repository is called `pfnext-shuttle` because the project started on
 | `config.rs` | `Config.toml` (non-secret settings) and `AppEnv` (secrets from the environment) |
 | `loginsession.rs` | Login, logout, session cookies (website) and bearer tokens (mobile), roles |
 | `users.rs` | Registration, profiles, password reset, member admin |
-| `sessions.rs` | Training sessions, session types and locations |
+| `sessions.rs` | Training sessions and session types |
+| `locations.rs` | The location table, the places sessions are usually held: listing them, and the admins' changes, which can also change the upcoming sessions there |
 | `bookings.rs` | Bookings, cancellations, waiting lists, credits, attendance, ratings |
 | `activities.rs` | Activity logging and challenges |
 | `polls.rs` | Polls and votes |

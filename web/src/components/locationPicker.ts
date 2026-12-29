@@ -2,7 +2,7 @@
 // (the session editor, and a locations admin page). Kept apart from the
 // component so that a form can check and convert the value without loading
 // the map.
-import type { LocationPreset, NewSessionLocation, SessionLocation } from '@pfnext/shared'
+import type { LocationDetails, LocationPreset, SessionLocation } from '@pfnext/shared'
 
 // A location being chosen: blank text and no position until it is chosen
 export interface PickedLocation {
@@ -58,7 +58,7 @@ export function pickedLocationError(picked: PickedLocation): string | null {
 }
 
 // The location as sent to the server; only once pickedLocationError is null
-export function toNewSessionLocation(picked: PickedLocation): NewSessionLocation {
+export function toLocationDetails(picked: PickedLocation): LocationDetails {
   if (pickedLocationError(picked) !== null) {
     throw new Error('The location is not complete')
   }

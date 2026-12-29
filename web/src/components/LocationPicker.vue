@@ -122,23 +122,34 @@ async function search() {
   }
 }
 
+// Fills in the place at once, and its time zone once found (the first
+// lookup loads the boundary data), so that what the user types meanwhile is
+// kept
 async function choose(place: Place) {
-  placement++
+  const thisPlacement = ++placement
   results.value = []
   naming.value = false
   const position = { latitude: place.latitude, longitude: place.longitude }
   nameSuggested.value = true
-  update({ name: place.name, address: place.address, ...position, timezone: await timezoneAt(position) })
+  update({ name: place.name, address: place.address, ...position, timezone: null })
+  await findTimezone(position, thisPlacement)
+}
+
+async function findTimezone(position: Position, thisPlacement: number) {
+  const timezone = await timezoneAt(position)
+  if (thisPlacement === placement) {
+    update({ timezone })
+  }
 }
 
 async function placePin(position: Position) {
   const thisPlacement = ++placement
   results.value = []
-  const timezone = await timezoneAt(position)
+  update({ ...position, timezone: null })
+  await findTimezone(position, thisPlacement)
   if (thisPlacement !== placement) {
     return
   }
-  update({ ...position, timezone })
   naming.value = true
   try {
     const place = await findPlaceAt(position.latitude, position.longitude)
