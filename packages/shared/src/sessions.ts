@@ -3,7 +3,7 @@
 // calls live in bookingService.ts.
 import { apiRequest } from './api'
 import type {
-  Booking, BookingUpdate, Feedback, NewSession, Session, SessionLocation, SessionType, WaitlistEntry
+  Booking, BookingUpdate, Feedback, LocationPreset, NewSession, Session, SessionType, WaitlistEntry
 } from './types'
 
 export interface SessionFilter {
@@ -42,8 +42,8 @@ export async function createSessionsBatch(sessions: NewSession[]): Promise<numbe
   return apiRequest<number[]>('/sessions/batch', { method: 'POST', body: sessions })
 }
 
-export async function listLocations(): Promise<SessionLocation[]> {
-  return apiRequest<SessionLocation[]>('/locations')
+export async function listLocations(): Promise<LocationPreset[]> {
+  return apiRequest<LocationPreset[]>('/locations')
 }
 
 export async function listSessionTypes(deprecated?: boolean): Promise<SessionType[]> {

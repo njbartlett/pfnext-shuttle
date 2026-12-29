@@ -118,12 +118,11 @@ struct ShortSession {
 
 async fn find_short_sessions(pool: &PgPool, window: &CheckWindow) -> Result<Vec<ShortSession>, sqlx::Error> {
     query_as("SELECT * FROM (
-            SELECT s.id, s.datetime, st.name AS session_type_name, l.name AS location_name,
+            SELECT s.id, s.datetime, st.name AS session_type_name, s.location_name,
                 p.name AS trainer_name, p.email AS trainer_email, s.min_booking_count,
                 (SELECT COUNT(*) FROM booking AS b WHERE b.session_id = s.id) AS booking_count
             FROM session AS s
             JOIN session_type AS st ON s.session_type = st.id
-            LEFT JOIN location AS l ON s.location = l.id
             LEFT JOIN person AS p ON s.trainer = p.id
             WHERE s.datetime >= $1 AND s.datetime < $2 AND s.min_booking_count > 0
         ) AS sessions
@@ -321,8 +320,8 @@ mod tests {
     }
 
     async fn create_session(pool: &PgPool, datetime: &str, trainer_id: Option<i64>, min_bookings: i64, bookings: &[i64]) -> i64 {
-        let id: i64 = query_scalar("INSERT INTO session (datetime, duration_mins, session_type, location, trainer, min_booking_count)
-                VALUES ($1, 60, (SELECT id FROM session_type WHERE name = 'HIIT'), (SELECT id FROM location WHERE name = 'Oak Hill Park'), $2, $3) RETURNING id")
+        let id: i64 = query_scalar("INSERT INTO session (datetime, duration_mins, session_type, location, location_name, location_timezone, trainer, min_booking_count)
+                SELECT $1, 60, (SELECT id FROM session_type WHERE name = 'HIIT'), l.id, l.name, l.timezone, $2, $3 FROM location AS l WHERE l.name = 'Oak Hill Park' RETURNING id")
             .bind(utc(datetime)).bind(trainer_id).bind(min_bookings)
             .fetch_one(pool).await.unwrap();
         for person_id in bookings {

@@ -30,11 +30,24 @@ export interface SessionType {
   deprecated: boolean
 }
 
-export interface SessionLocation {
+// A location in the location table: one of the places sessions are usually
+// held, for choosing a session's location from
+export interface LocationPreset {
   id: number
   name: string
   address: string
   url: string | null
+  latitude: number | null
+  longitude: number | null
+  // IANA time zone name, e.g. "Europe/London"
+  timezone: string
+}
+
+// Where a session is held: the session's own copy of the details, taken from
+// the location table when it was saved. id is the location they were copied
+// from, or null if there is none (it has been deleted).
+export interface SessionLocation extends Omit<LocationPreset, 'id'> {
+  id: number | null
 }
 
 // A location's weather forecast (src/weather.rs): consecutive periods from

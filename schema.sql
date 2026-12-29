@@ -59,6 +59,11 @@ CREATE TABLE IF NOT EXISTS location (
 -- only apply to a new database.
 ALTER TABLE location ADD COLUMN IF NOT EXISTS latitude float8 NULL CHECK (latitude BETWEEN -90 AND 90);
 ALTER TABLE location ADD COLUMN IF NOT EXISTS longitude float8 NULL CHECK (longitude BETWEEN -180 AND 180);
+-- The location's time zone, as an IANA name such as 'Europe/London'. Postgres
+-- rejects a name it does not know. Not yet used: times are still shown in the
+-- club's time zone (timezone_name in Config.toml, TIMEZONE in format.ts).
+ALTER TABLE location ADD COLUMN IF NOT EXISTS timezone text NOT NULL DEFAULT 'Europe/London'
+    CHECK (('2000-01-01'::timestamptz AT TIME ZONE timezone) IS NOT NULL);
 INSERT INTO location
     (name, address, latitude, longitude)
 VALUES
@@ -92,7 +97,7 @@ CREATE TABLE IF NOT EXISTS session (
 	datetime timestamptz NOT NULL,
 	duration_mins int4 NOT NULL,
 	session_type int4 NOT NULL REFERENCES session_type,
-	location int4 NULL REFERENCES location,
+	location int4 NULL REFERENCES location ON DELETE SET NULL,
 	trainer int8 NULL REFERENCES person,
 	max_booking_count int8 NULL,
 	notes text NULL,
@@ -103,6 +108,44 @@ CREATE TABLE IF NOT EXISTS session (
 -- The fewest bookings a session should have; 0 means no minimum. The API
 -- gives a new session a default that depends on its cost (see sessions.rs).
 ALTER TABLE session ADD COLUMN IF NOT EXISTS min_booking_count int8 NOT NULL DEFAULT 0 CHECK (min_booking_count >= 0);
+
+-- Where the session is. The session keeps its own copy of the location's
+-- details, so that a session can be somewhere that is not in the location
+-- table, and editing or deleting a location leaves past sessions as they
+-- were. The location column says which location the details were copied
+-- from, if any; the API copies them whenever a session is saved with a
+-- location_id. A session has a location exactly when location_name is set.
+ALTER TABLE session ADD COLUMN IF NOT EXISTS location_name varchar(255) NULL;
+ALTER TABLE session ADD COLUMN IF NOT EXISTS location_address varchar(1023) NULL;
+ALTER TABLE session ADD COLUMN IF NOT EXISTS location_url text NULL;
+ALTER TABLE session ADD COLUMN IF NOT EXISTS location_latitude float8 NULL CHECK (location_latitude BETWEEN -90 AND 90);
+ALTER TABLE session ADD COLUMN IF NOT EXISTS location_longitude float8 NULL CHECK (location_longitude BETWEEN -180 AND 180);
+ALTER TABLE session ADD COLUMN IF NOT EXISTS location_timezone text NULL
+    CHECK (location_timezone IS NULL OR ('2000-01-01'::timestamptz AT TIME ZONE location_timezone) IS NOT NULL);
+-- The first time this runs on a database that predates the columns, it
+-- copies the details of existing sessions' locations, then adds the check,
+-- and lets a location be deleted without its sessions (ON DELETE SET NULL).
+-- Afterwards it does nothing.
+DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'session'::regclass AND conname = 'session_location_check') THEN
+        UPDATE session AS s
+            SET location_name = l.name, location_address = l.address, location_url = l.url,
+                location_latitude = l.latitude, location_longitude = l.longitude, location_timezone = l.timezone
+            FROM location AS l
+            WHERE s.location = l.id AND s.location_name IS NULL;
+        ALTER TABLE session ADD CONSTRAINT session_location_check CHECK (
+            CASE WHEN location_name IS NULL
+                THEN location IS NULL AND location_address IS NULL AND location_url IS NULL
+                    AND location_latitude IS NULL AND location_longitude IS NULL AND location_timezone IS NULL
+                ELSE location_timezone IS NOT NULL AND (location_latitude IS NULL) = (location_longitude IS NULL)
+            END);
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'session'::regclass AND conname = 'session_location_fkey' AND confdeltype <> 'n') THEN
+        ALTER TABLE session DROP CONSTRAINT session_location_fkey,
+            ADD CONSTRAINT session_location_fkey FOREIGN KEY (location) REFERENCES location ON DELETE SET NULL;
+    END IF;
+EXCEPTION WHEN duplicate_object THEN NULL; -- Another server starting at the same time added the check first
+END $$;
 
 CREATE TABLE IF NOT EXISTS booking (
     person_id bigint NOT NULL REFERENCES person ON DELETE CASCADE,

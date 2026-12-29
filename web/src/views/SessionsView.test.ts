@@ -12,7 +12,7 @@ import {
 import SessionsView from './SessionsView.vue'
 import { apiError, clearApiError } from '@/stores/apiError'
 import { setUser } from '@/stores/auth'
-import { makePost, makeSession, makeUserRecord, MEMBER, NOW } from '@/testing/fixtures'
+import { LOCATION, makePost, makeSession, makeUserRecord, MEMBER, NOW } from '@/testing/fixtures'
 import { mountAt } from '@/testing/mount'
 
 vi.mock('@pfnext/shared', () => import('@/testing/sharedMock').then((m) => m.mockedShared()))
@@ -650,5 +650,14 @@ describe('SessionsView weather', () => {
     await mountSessions()
 
     expect(getLocationForecast).not.toHaveBeenCalled()
+  })
+
+  it('asks for no forecast for a session whose location is no longer in the location table', async () => {
+    vi.mocked(listSessions).mockResolvedValue([makeSession({ location: { ...LOCATION, id: null } })])
+    await mountSessions()
+
+    expect(card().text()).toContain('Oak Hill Park')
+    expect(getLocationForecast).not.toHaveBeenCalled()
+    expect(indicators()).toHaveLength(0)
   })
 })

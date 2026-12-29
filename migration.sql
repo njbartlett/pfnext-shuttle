@@ -31,3 +31,8 @@ ALTER TABLE location ADD COLUMN IF NOT EXISTS longitude float8 NULL CHECK (longi
 UPDATE location SET latitude = 51.6384, longitude = -0.1561 WHERE name = 'Oak Hill Park' AND latitude IS NULL;
 UPDATE location SET latitude = 51.6582, longitude = -0.1459 WHERE name = 'Trent Park' AND latitude IS NULL;
 COMMIT;
+
+-- Session location details (session.location_* and location.timezone): nothing
+-- to run by hand. schema.sql adds the columns and, the first time, copies each
+-- session's location details into them, when the new server starts. Doing it
+-- by hand before the deploy would make the old server fail to save sessions.

@@ -1,7 +1,7 @@
 // Test data for component tests. The clock is pinned to a Wednesday in June
 // 2025 with vi.setSystemTime(NOW) so that "this week", "past" and countdowns
 // are deterministic; SESSION is the next morning.
-import type { LoggedInUser, Post, Session, SessionLocation, SessionType, UserRecord } from '@pfnext/shared'
+import type { LocationPreset, LoggedInUser, Post, Session, SessionType, UserRecord } from '@pfnext/shared'
 
 export const NOW = new Date('2025-06-04T10:00:00Z')
 
@@ -15,7 +15,15 @@ export const TRAINER: LoggedInUser = { id: 2, name: 'trainer', email: 'trainer@e
 export const ADMIN: LoggedInUser = { id: 1, name: 'admin', email: 'admin@example.com', roles: ['admin'], status: null }
 
 export const SESSION_TYPE: SessionType = { id: 1, name: 'HIIT', requires_trainer: true, cost: 2, deprecated: false }
-export const LOCATION: SessionLocation = { id: 3, name: 'Oak Hill Park', address: 'Oak Hill Park, London', url: null }
+export const LOCATION: LocationPreset = {
+  id: 3,
+  name: 'Oak Hill Park',
+  address: 'Oak Hill Park, London',
+  url: null,
+  latitude: 51.6384,
+  longitude: -0.1561,
+  timezone: 'Europe/London'
+}
 
 export function makeUserRecord(user: LoggedInUser, overrides: Partial<UserRecord> = {}): UserRecord {
   return {

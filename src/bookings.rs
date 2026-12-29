@@ -73,16 +73,7 @@ struct SessionBookingFull {
 
 impl FromRow<'_, PgRow> for SessionBookingFull {
     fn from_row(row: &'_ PgRow) -> Result<Self, Error> {
-        let location_id: Option<i32> = row.try_get("session_location_id").ok();
-        let location: Option<SessionLocation> = match location_id {
-            Some(id) => Some(SessionLocation{
-                id,
-                name: row.try_get("session_location_name")?,
-                address: row.try_get("session_location_address")?,
-                url: row.try_get("session_location_url")?,
-            }),
-            None => None
-        };
+        let location = SessionLocation::from_row(row, "session_location_")?;
 
         Ok(SessionBookingFull {
             person_id: row.try_get("person_id")?,
@@ -116,13 +107,13 @@ impl SessionBookingFull {
     ) -> QueryBuilder<Postgres> {
         // Build the Query
         let mut qb = QueryBuilder::new("SELECT b.person_id, p.name AS person_name, p.email AS person_email, p.status AS person_status, b.session_id, b.credits_used, b.booked_timestamp, \
-                    s.datetime AS session_datetime, s.duration_mins AS session_duration_mins, s.location AS session_location_id, l.name AS session_location_name, l.address AS session_location_address, l.url AS session_location_url, \
-                    s.session_type AS session_type_id, t.name AS session_type_name, t.requires_trainer AS session_type_requires_trainer, t.cost AS session_type_cost, t.deprecated AS session_type_deprecated, b.attended \
+                    s.datetime AS session_datetime, s.duration_mins AS session_duration_mins, ");
+        qb.push(SessionLocation::select_columns("session_location_"));
+        qb.push(", s.session_type AS session_type_id, t.name AS session_type_name, t.requires_trainer AS session_type_requires_trainer, t.cost AS session_type_cost, t.deprecated AS session_type_deprecated, b.attended \
                 FROM booking as b \
                 JOIN person AS p ON b.person_id = p.id \
                 JOIN session AS s ON b.session_id = s.id \
-                JOIN session_type AS t ON s.session_type = t.id \
-                LEFT JOIN location AS l ON s.location = l.id ");
+                JOIN session_type AS t ON s.session_type = t.id ");
 
         let mut where_op = String::from(" WHERE");
         if let Some(person_id) = person_id {
@@ -431,11 +422,10 @@ impl Display for PersonSessionBookingDetails {
 
 impl PersonSessionBookingDetails {
     async fn load<'e, E: PgExecutor<'e>>(executor: E, person_id: i64, session_id: i64) -> Result<PersonSessionBookingDetails, ApiError> {
-        query_as("SELECT p.id AS person_id, p.name AS person_name, p.email AS person_email, p.roles AS person_roles, p.credits AS person_credits, s.id AS session_id, s.trainer AS session_trainer_id, s.datetime, s.booking_deadline_mins, s.cost, st.name AS session_type_name, l.name AS session_location_name, s.max_booking_count, s.min_booking_count,
+        query_as("SELECT p.id AS person_id, p.name AS person_name, p.email AS person_email, p.roles AS person_roles, p.credits AS person_credits, s.id AS session_id, s.trainer AS session_trainer_id, s.datetime, s.booking_deadline_mins, s.cost, st.name AS session_type_name, s.location_name AS session_location_name, s.max_booking_count, s.min_booking_count,
             (SELECT COUNT(*) FROM booking AS b WHERE b.session_id = $1) AS booking_count
             FROM person AS p, session as s
             JOIN session_type AS st ON s.session_type = st.id
-            LEFT JOIN location AS l ON s.location = l.id
             WHERE p.id = $2
             AND s.id = $3")
             .bind(session_id)
@@ -1162,8 +1152,8 @@ mod tests {
             .bind(location_name)
             .fetch_one(pool).await.unwrap();
 
-        let session_id_record: BigintRecord = query_as("insert into session (datetime, duration_mins, session_type, location, trainer, cost, max_booking_count, booking_deadline_mins) \
-            VALUES ($1, 60, $2, $3, $4, 1, $5, $6) \
+        let session_id_record: BigintRecord = query_as("insert into session (datetime, duration_mins, session_type, location, location_name, location_address, location_timezone, trainer, cost, max_booking_count, booking_deadline_mins) \
+            SELECT $1, 60, $2, l.id, l.name, l.address, l.timezone, $4, 1, $5, $6 FROM location AS l WHERE l.id = $3 \
             RETURNING id
         ")
             .bind(datetime)

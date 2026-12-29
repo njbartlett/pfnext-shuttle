@@ -56,12 +56,62 @@ struct SessionTrainer {
     url: Option<String>
 }
 
+/// A location in the location table: one of the places sessions are usually
+/// held, for choosing a session's location from
 #[derive(FromRow, Serialize, Clone, Debug, PartialEq)]
-pub struct SessionLocation {
+pub struct LocationPreset {
     pub id: i32,
     pub name: String,
     pub address: String,
-    pub url: Option<String>
+    pub url: Option<String>,
+    pub latitude: Option<f64>,
+    pub longitude: Option<f64>,
+    /// IANA time zone name, e.g. "Europe/London"
+    pub timezone: String
+}
+
+/// Where a session is held. The session keeps its own copy of these details
+/// (see schema.sql), copied from the location table when it is saved.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct SessionLocation {
+    /// The location the details were copied from; None once it is deleted
+    pub id: Option<i32>,
+    pub name: String,
+    pub address: String,
+    pub url: Option<String>,
+    pub latitude: Option<f64>,
+    pub longitude: Option<f64>,
+    /// IANA time zone name, e.g. "Europe/London"
+    pub timezone: String
+}
+
+impl SessionLocation {
+    /// The SELECT list for a session's location, from the session table
+    /// aliased `s`, with each column named with `prefix`; read it back with
+    /// from_row
+    pub fn select_columns(prefix: &str) -> String {
+        format!("s.location AS {prefix}id, s.location_name AS {prefix}name, s.location_address AS {prefix}address, \
+            s.location_url AS {prefix}url, s.location_latitude AS {prefix}latitude, s.location_longitude AS {prefix}longitude, \
+            s.location_timezone AS {prefix}timezone")
+    }
+
+    /// The location selected by select_columns(prefix), or None if the
+    /// session has none
+    pub fn from_row(row: &PgRow, prefix: &str) -> Result<Option<Self>, Error> {
+        let column = |name: &str| format!("{prefix}{name}");
+        let Some(name) = row.try_get::<Option<String>, _>(column("name").as_str())? else {
+            return Ok(None);
+        };
+        Ok(Some(SessionLocation {
+            id: row.try_get(column("id").as_str())?,
+            name,
+            address: row.try_get::<Option<String>, _>(column("address").as_str())?.unwrap_or_default(),
+            url: row.try_get(column("url").as_str())?,
+            latitude: row.try_get(column("latitude").as_str())?,
+            longitude: row.try_get(column("longitude").as_str())?,
+            timezone: row.try_get(column("timezone").as_str())?,
+        }))
+    }
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -113,16 +163,7 @@ impl FromRow<'_, PgRow> for SessionFullRecord {
             None => None
         };
 
-        let location_id: Option<i32> = row.try_get("location_id").ok();
-        let location: Option<SessionLocation> = match location_id {
-            Some(id) => Some(SessionLocation{
-                id,
-                name: row.try_get("location_name")?,
-                address: row.try_get("location_address")?,
-                url: row.try_get("location_url")?
-            }),
-            None => None
-        };
+        let location = SessionLocation::from_row(row, "location_")?;
 
         let count_rating_5 = row.try_get::<i64, &str>("count_rating_5")?;
         let count_rating_4 = row.try_get::<i64, &str>("count_rating_4")?;
@@ -172,6 +213,9 @@ struct NewSession {
     datetime: DateTime<Utc>,
     duration_mins: i32,
     session_type_id: i32,
+    /// The location table entry the session is held at. Its details are
+    /// copied onto the session each time it is saved; None leaves the
+    /// session with no location.
     location_id: Option<i32>,
     trainer_id: Option<i64>,
     max_bookings: Option<i64>,
@@ -207,6 +251,16 @@ impl NewSession {
                 }
             }
         }
+        if let Some(location_id) = self.location_id {
+            let exists: bool = query_scalar("SELECT EXISTS (SELECT 1 FROM location WHERE id = $1)")
+                .bind(location_id)
+                .fetch_one(pool)
+                .await
+                .map_err(|e| e.to_string())?;
+            if !exists {
+                return Err(format!("Location not found with id {location_id}"));
+            }
+        }
         if self.trainer_id.is_none() {
             let session_type: SessionType = SessionType::find_by_id(pool, self.session_type_id)
                 .await?
@@ -217,6 +271,31 @@ impl NewSession {
         }
         Ok(())
     }
+}
+
+/// Inserts a NewSession (bound by bind_new_session), copying the details of
+/// its location from the location table
+const INSERT_SESSION_SQL: &str = "INSERT INTO session (datetime, duration_mins, session_type, trainer, max_booking_count, notes, cost, booking_deadline_mins, min_booking_count,
+        location, location_name, location_address, location_url, location_latitude, location_longitude, location_timezone)
+    SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, l.id, l.name, l.address, l.url, l.latitude, l.longitude, l.timezone
+    FROM (VALUES (1)) AS one LEFT JOIN location AS l ON l.id = $10
+    RETURNING id";
+
+fn bind_new_session<'q, O>(
+    query: sqlx::query::QueryScalar<'q, Postgres, O, sqlx::postgres::PgArguments>,
+    new_session: &'q NewSession
+) -> sqlx::query::QueryScalar<'q, Postgres, O, sqlx::postgres::PgArguments> {
+    query
+        .bind(&new_session.datetime)
+        .bind(&new_session.duration_mins)
+        .bind(&new_session.session_type_id)
+        .bind(&new_session.trainer_id)
+        .bind(&new_session.max_bookings)
+        .bind(&new_session.notes)
+        .bind(&new_session.cost)
+        .bind(&new_session.booking_deadline_mins)
+        .bind(new_session.min_bookings_or_default())
+        .bind(&new_session.location_id)
 }
 
 /// The longest period anyone but an admin can list sessions for at once
@@ -290,8 +369,9 @@ fn build_session_query(
     qb: &mut QueryBuilder<Postgres>
 ) -> Result<(), ApiError> {
     qb.push("SELECT s.id, s.datetime, s.duration_mins, s.notes, s.cost, s.booking_deadline_mins,
-        t.id AS session_type_id, t.name AS session_type_name, t.requires_trainer AS session_type_requires_trainer, t.cost AS session_type_cost, t.deprecated AS session_type_deprecated,
-        loc.id AS location_id, loc.name AS location_name, loc.address AS location_address, loc.url AS location_url,
+        t.id AS session_type_id, t.name AS session_type_name, t.requires_trainer AS session_type_requires_trainer, t.cost AS session_type_cost, t.deprecated AS session_type_deprecated, ");
+    qb.push(SessionLocation::select_columns("location_"));
+    qb.push(",
         trainer.id AS trainer_id, trainer.name AS trainer_name, trainer.url AS trainer_url,
         (SELECT COUNT(*) FROM booking WHERE booking.session_id = s.id) AS booking_count, s.max_booking_count AS max_booking_count, s.min_booking_count,
         (SELECT CAST(AVG(rating) AS FLOAT8) FROM booking WHERE booking.session_id = s.id) AS avg_rating,
@@ -326,7 +406,6 @@ fn build_session_query(
 
     qb.push(" FROM session as s \
         INNER JOIN session_type AS t ON s.session_type = t.id \
-        LEFT JOIN location AS loc ON s.location = loc.id \
         LEFT JOIN person AS trainer ON s.trainer = trainer.id");
 
     if let Some(booking_person_id) = booking_person_id {
@@ -375,22 +454,10 @@ async fn create_session(
         .await
         .map_err(|e| ApiError::new(Status::BadRequest, e.to_string()))?;
 
-    let id_row = query("INSERT INTO session (datetime, duration_mins, session_type, location, trainer, max_booking_count, notes, cost, booking_deadline_mins, min_booking_count) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id")
-        .bind(&new_session.datetime)
-        .bind(&new_session.duration_mins)
-        .bind(&new_session.session_type_id)
-        .bind(&new_session.location_id)
-        .bind(&new_session.trainer_id)
-        .bind(&new_session.max_bookings)
-        .bind(&new_session.notes)
-        .bind(&new_session.cost)
-        .bind(&new_session.booking_deadline_mins)
-        .bind(new_session.min_bookings_or_default())
-        .fetch_optional(pool.inner())
+    let id: i64 = bind_new_session(query_scalar(INSERT_SESSION_SQL), &new_session)
+        .fetch_one(pool.inner())
         .await
-        .map_err(|e| ApiError::new(Status::InternalServerError, e.to_string()))?
-        .ok_or_else(|| ApiError::new(Status::Conflict, "no new record created".to_string()))?;
-    let id = id_row.try_get("id").map_err(|e| ApiError::new(Status::InternalServerError, e.to_string()))?;
+        .map_err(|e| ApiError::new(Status::InternalServerError, e.to_string()))?;
     info!("Created session id {}", id);
     Ok(Created::new(format!("/sessions/{}", id)).body(Json(id)))
 }
@@ -430,17 +497,7 @@ async fn create_sessions_batch(
         .map_err(|e| ApiError::new(Status::InternalServerError, e.to_string()))?;
     let mut ids: Vec<i64> = Vec::with_capacity(new_sessions.len());
     for (index, new_session) in new_sessions.iter().enumerate() {
-        let id = query_scalar("INSERT INTO session (datetime, duration_mins, session_type, location, trainer, max_booking_count, notes, cost, booking_deadline_mins, min_booking_count) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id")
-            .bind(&new_session.datetime)
-            .bind(&new_session.duration_mins)
-            .bind(&new_session.session_type_id)
-            .bind(&new_session.location_id)
-            .bind(&new_session.trainer_id)
-            .bind(&new_session.max_bookings)
-            .bind(&new_session.notes)
-            .bind(&new_session.cost)
-            .bind(&new_session.booking_deadline_mins)
-            .bind(new_session.min_bookings_or_default())
+        let id = bind_new_session(query_scalar(INSERT_SESSION_SQL), new_session)
             .fetch_one(&mut *tx)
             .await
             .map_err(|e| ApiError::new(Status::InternalServerError, format!("Row {}: {}", index + 1, e)))?;
@@ -534,8 +591,12 @@ async fn update_session(
     qb.push(", session_type = ");
     qb.push_bind(new_session.session_type_id);
 
-    qb.push(", location = ");
+    // Copies the location's current details; with no location_id the
+    // sub-select finds no row and they are all set to null
+    qb.push(", (location, location_name, location_address, location_url, location_latitude, location_longitude, location_timezone) = \
+        (SELECT id, name, address, url, latitude, longitude, timezone FROM location WHERE id = ");
     qb.push_bind(new_session.location_id);
+    qb.push(")");
 
     qb.push(", trainer = ");
     qb.push_bind(new_session.trainer_id);
@@ -585,8 +646,8 @@ async fn update_session(
 }
 
 #[get("/locations")]
-async fn list_locations(pool: &State<PgPool>) -> Result<Json<Vec<SessionLocation>>, ApiError> {
-    query_as("SELECT id, name, address, url FROM location")
+async fn list_locations(pool: &State<PgPool>) -> Result<Json<Vec<LocationPreset>>, ApiError> {
+    query_as("SELECT id, name, address, url, latitude, longitude, timezone FROM location")
         .fetch_all(pool.inner())
         .await
         .map_err(|e| ApiError::new(Status::InternalServerError, e.to_string()))
@@ -615,8 +676,8 @@ mod tests {
     use rocket::http::Status;
     use rocket::serde::json::{serde_json, Json};
     use rocket::State;
-    use sqlx::{query, query_as, query_scalar, PgPool, Postgres};
-    use crate::{loginsession::{LoginSession, Roles}, sessions::{create_session, create_sessions_batch, delete_session, get_session, list_sessions, update_session, NewSession, DEFAULT_MIN_BOOKINGS_FREE, DEFAULT_MIN_BOOKINGS_PAID}, users::UserLoginRecord};
+    use sqlx::{query, query_as, query_scalar, AssertSqlSafe, PgPool, Postgres};
+    use crate::{loginsession::{LoginSession, Roles}, sessions::{create_session, create_sessions_batch, delete_session, get_session, list_sessions, update_session, NewSession, SessionLocation, DEFAULT_MIN_BOOKINGS_FREE, DEFAULT_MIN_BOOKINGS_PAID}, users::UserLoginRecord};
 
     #[sqlx::test(fixtures("../schema.sql"))]
     async fn browse_sessions_not_logged_in(pool: PgPool) {
@@ -932,6 +993,96 @@ mod tests {
         assert_eq!(Status::BadRequest, err.0);
         assert_eq!("Minimum bookings (4) cannot be more than maximum bookings (3).", err.1.message);
         create_session(State::from(&pool), login(), Json(NewSession { min_bookings: Some(3), max_bookings: Some(3), ..row() })).await.unwrap();
+    }
+
+    #[sqlx::test(fixtures("../schema.sql", "fixtures/users.sql"))]
+    async fn session_keeps_copy_of_location(pool: PgPool) {
+        let trainer = UserLoginRecord::load_by_email(&pool, "user1@example.com").await.unwrap().unwrap();
+        let login = || create_login(trainer.id, &trainer.name, "admin");
+        let location_id = |name: &'static str| {
+            let pool = pool.clone();
+            async move { query_scalar::<_, i32>("SELECT id FROM location WHERE name = $1").bind(name).fetch_one(&pool).await.unwrap() }
+        };
+        let location_of = |id: i64| {
+            let pool = pool.clone();
+            async move { get_session(State::from(&pool), None, id, false).await.unwrap().0.location }
+        };
+        let oak_hill = location_id("Oak Hill Park").await;
+        let trent = location_id("Trent Park").await;
+        query("UPDATE location SET url = 'https://example.org/oak-hill', timezone = 'Europe/Dublin' WHERE id = $1")
+            .bind(oak_hill).execute(&pool).await.unwrap();
+        let row = |datetime: &str, location_id: Option<i32>| NewSession { location_id, ..new_session_row(datetime, 1, Some(trainer.id)) };
+        let oak_hill_location = SessionLocation {
+            id: Some(oak_hill),
+            name: "Oak Hill Park".to_string(),
+            address: "Oak Hill Park, Parkside Gardens, London EN4 8JP".to_string(),
+            url: Some("https://example.org/oak-hill".to_string()),
+            latitude: Some(51.6384),
+            longitude: Some(-0.1561),
+            timezone: "Europe/Dublin".to_string(),
+        };
+
+        // Creating a session, singly or in a batch, copies the location's details
+        let session_ids = || {
+            let pool = pool.clone();
+            async move { query_scalar::<_, i64>("SELECT id FROM session ORDER BY id").fetch_all(&pool).await.unwrap() }
+        };
+        create_session(State::from(&pool), login(), Json(row("2025-06-01T08:00:00Z", Some(oak_hill)))).await.unwrap();
+        let id = session_ids().await[0];
+        assert_eq!(Some(oak_hill_location.clone()), location_of(id).await);
+        create_sessions_batch(State::from(&pool), login(), Json(vec![
+            row("2025-06-02T08:00:00Z", Some(trent)),
+            row("2025-06-02T09:00:00Z", None),
+        ])).await.unwrap();
+        let ids = session_ids().await[1..].to_vec();
+        assert_eq!(Some("Trent Park".to_string()), location_of(ids[0]).await.map(|l| l.name));
+        assert_eq!(None, location_of(ids[1]).await);
+
+        // Changing the location table leaves sessions as they were...
+        query("UPDATE location SET name = 'Oak Hill', latitude = NULL, longitude = NULL WHERE id = $1")
+            .bind(oak_hill).execute(&pool).await.unwrap();
+        assert_eq!(Some(oak_hill_location.clone()), location_of(id).await);
+
+        // ...until they are saved again, which copies the details afresh
+        update_session(State::from(&pool), login(), id, Json(row("2025-06-01T08:00:00Z", Some(oak_hill)))).await.unwrap();
+        assert_eq!(Some(SessionLocation { name: "Oak Hill".to_string(), latitude: None, longitude: None, ..oak_hill_location.clone() }),
+            location_of(id).await);
+        update_session(State::from(&pool), login(), id, Json(row("2025-06-01T08:00:00Z", Some(trent)))).await.unwrap();
+        assert_eq!(Some("Trent Park".to_string()), location_of(id).await.map(|l| l.name));
+        update_session(State::from(&pool), login(), id, Json(row("2025-06-01T08:00:00Z", None))).await.unwrap();
+        assert_eq!(None, location_of(id).await);
+        let cleared: (Option<i32>, Option<String>, Option<f64>, Option<String>) =
+            query_as("SELECT location, location_address, location_latitude, location_timezone FROM session WHERE id = $1")
+                .bind(id).fetch_one(&pool).await.unwrap();
+        assert_eq!((None, None, None, None), cleared);
+
+        // Deleting a location leaves its sessions with their copy
+        query("DELETE FROM location WHERE id = $1").bind(trent).execute(&pool).await.unwrap();
+        let location = location_of(ids[0]).await.unwrap();
+        assert_eq!((None, "Trent Park", "Europe/London"), (location.id, location.name.as_str(), location.timezone.as_str()));
+
+        // A location that does not exist is refused
+        let err = create_session(State::from(&pool), login(), Json(row("2025-06-03T08:00:00Z", Some(trent)))).await.unwrap_err();
+        assert_eq!((Status::BadRequest, format!("Location not found with id {trent}")), (err.0, err.1.message));
+        let err = update_session(State::from(&pool), login(), ids[1], Json(row("2025-06-03T08:00:00Z", Some(trent)))).await.unwrap_err();
+        assert_eq!(Status::BadRequest, err.0);
+    }
+
+    #[sqlx::test(fixtures("../schema.sql", "fixtures/users.sql", "fixtures/sessions.sql"))]
+    async fn session_location_constraints(pool: PgPool) {
+        let session_id: i64 = query_scalar("SELECT id FROM session").fetch_one(&pool).await.unwrap();
+        let update = |set: &'static str| {
+            let pool = pool.clone();
+            async move { query(AssertSqlSafe(format!("UPDATE session SET {set} WHERE id = $1"))).bind(session_id).execute(&pool).await }
+        };
+        // Unknown time zones, half a position, and details without a name are refused
+        assert!(update("location_timezone = 'Europe/Nowhere'").await.is_err());
+        assert!(query("UPDATE location SET timezone = 'Europe/Nowhere'").execute(&pool).await.is_err());
+        assert!(update("location_latitude = NULL").await.is_err());
+        assert!(update("location_name = NULL").await.is_err());
+        assert!(update("location_timezone = NULL").await.is_err());
+        update("location_timezone = 'America/New_York', location_latitude = NULL, location_longitude = NULL").await.unwrap();
+        update("location = NULL, location_name = NULL, location_address = NULL, location_url = NULL, location_timezone = NULL").await.unwrap();
     }
 
     #[test]

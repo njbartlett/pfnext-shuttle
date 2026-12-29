@@ -106,7 +106,7 @@
 import { computed, ref } from 'vue'
 import {
   createSessionsBatch, listLocations, listSessionTypes, listUsers,
-  type NewSession, type SessionLocation, type SessionType, type UserSummary
+  type LocationPreset, type NewSession, type SessionType, type UserSummary
 } from '@pfnext/shared'
 import { useReturnPath } from '@/composables/useReturnPath'
 import { tryApi } from '@/stores/apiError'
@@ -134,7 +134,7 @@ const rows = ref<Row[]>([blankRow()])
 const outcome = ref<{ message: string; isError: boolean } | null>(null)
 const sessionTypes = ref<SessionType[]>([])
 const trainers = ref<UserSummary[]>([])
-const locations = ref<SessionLocation[]>([])
+const locations = ref<LocationPreset[]>([])
 
 function sessionTypeOf(row: Row): SessionType | null {
   return sessionTypes.value.find((t) => t.id === row.session_type_id) ?? null

@@ -28,7 +28,7 @@ export function useForecasts(sessions: Ref<Session[]>) {
   function load() {
     const now = Date.now()
     const locationIds = new Set(
-      sessions.value.filter((session) => session.location && isUpcoming(session, now)).map((session) => session.location!.id)
+      sessions.value.filter((session) => isUpcoming(session, now)).flatMap((session) => locationId(session) ?? [])
     )
     for (const id of locationIds) {
       const previous = loaded.get(id)
@@ -48,12 +48,19 @@ export function useForecasts(sessions: Ref<Session[]>) {
 
   watch(sessions, load, { immediate: true })
 
+  // Forecasts are asked for by location table id, so a session whose
+  // location is not (or no longer) in the table has none
+  function locationId(session: Session): number | null {
+    return session.location?.id ?? null
+  }
+
   // The forecast for the time of an upcoming session, or null
   function periodFor(session: Session): ForecastPeriod | null {
-    if (!session.location || !isUpcoming(session, Date.now())) {
+    const id = locationId(session)
+    if (id === null || !isUpcoming(session, Date.now())) {
       return null
     }
-    const forecast = loaded.get(session.location.id)?.forecast
+    const forecast = loaded.get(id)?.forecast
     return forecast ? forecastPeriodAt(forecast, session.datetime) : null
   }
 

@@ -122,7 +122,7 @@
 import { computed, reactive, ref, watch } from 'vue'
 import {
   createSession, getSession, listLocations, listSessionTypes, listUsers, updateSession,
-  type NewSession, type Session, type SessionLocation, type SessionType, type UserSummary
+  type LocationPreset, type NewSession, type Session, type SessionType, type UserSummary
 } from '@pfnext/shared'
 import { useQueryState } from '@/composables/useQueryState'
 import { useReturnPath } from '@/composables/useReturnPath'
@@ -160,7 +160,7 @@ const outcome = ref<{ message: string; isError: boolean } | null>(null)
 const minBookingsFollowCost = ref(true)
 const sessionTypes = ref<SessionType[]>([])
 const trainers = ref<UserSummary[]>([])
-const locations = ref<SessionLocation[]>([])
+const locations = ref<LocationPreset[]>([])
 
 const selectedType = computed(() => sessionTypes.value.find((t) => t.id === form.session_type_id) ?? null)
 
