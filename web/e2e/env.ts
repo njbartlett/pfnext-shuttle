@@ -72,6 +72,8 @@ export function rocketEnv(): Record<string, string> {
     COOKIE_SECURE: 'false',
     // Made-up forecasts: the tests never contact MET Norway
     WEATHER_FAKE: 'true',
+    // Made-up places: the tests never contact OpenStreetMap's Nominatim
+    PLACES_FAKE: 'true',
     // Keep the Rocket log readable when the server fails to start
     RUST_LOG: process.env.RUST_LOG ?? 'warn'
   }

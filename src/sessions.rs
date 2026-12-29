@@ -214,9 +214,12 @@ struct NewSession {
     duration_mins: i32,
     session_type_id: i32,
     /// The location table entry the session is held at. Its details are
-    /// copied onto the session each time it is saved; None leaves the
-    /// session with no location.
+    /// copied onto the session each time it is saved. With neither this nor
+    /// location the session has no location.
     location_id: Option<i32>,
+    /// Somewhere not in the location table, instead of location_id
+    #[serde(default)]
+    location: Option<NewSessionLocation>,
     trainer_id: Option<i64>,
     max_bookings: Option<i64>,
     /// The fewest bookings the session should have. Optional so that older
@@ -228,6 +231,59 @@ struct NewSession {
     notes: Option<String>,
     cost: i16,
     booking_deadline_mins: i64
+}
+
+/// Where a session is held, when it is not in the location table
+#[derive(Deserialize, Debug, Clone)]
+struct NewSessionLocation {
+    name: String,
+    #[serde(default)]
+    address: Option<String>,
+    #[serde(default)]
+    url: Option<String>,
+    latitude: f64,
+    longitude: f64,
+    /// IANA time zone name, e.g. "Europe/London"
+    timezone: String
+}
+
+const MAX_LOCATION_NAME_CHARS: usize = 255;
+const MAX_LOCATION_ADDRESS_CHARS: usize = 1023;
+
+impl NewSessionLocation {
+    /// With text trimmed, and blank optional text left out
+    fn normalized(&self) -> Self {
+        let optional = |text: &Option<String>| text.as_deref().map(str::trim).filter(|t| !t.is_empty()).map(str::to_string);
+        NewSessionLocation {
+            name: self.name.trim().to_string(),
+            address: optional(&self.address),
+            url: optional(&self.url),
+            timezone: self.timezone.trim().to_string(),
+            ..*self
+        }
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        let location = self.normalized();
+        if location.name.is_empty() || location.name.chars().count() > MAX_LOCATION_NAME_CHARS {
+            return Err(format!("The location's name must have 1 to {MAX_LOCATION_NAME_CHARS} characters."));
+        }
+        if location.address.is_some_and(|a| a.chars().count() > MAX_LOCATION_ADDRESS_CHARS) {
+            return Err(format!("The location's address must have at most {MAX_LOCATION_ADDRESS_CHARS} characters."));
+        }
+        if let Some(url) = &location.url {
+            if !reqwest::Url::parse(url).is_ok_and(|u| matches!(u.scheme(), "http" | "https")) {
+                return Err(format!("The location's link must be a web address starting http:// or https://, not '{url}'."));
+            }
+        }
+        if !(-90.0..=90.0).contains(&location.latitude) || !(-180.0..=180.0).contains(&location.longitude) {
+            return Err("The location's latitude must be from -90 to 90, and its longitude from -180 to 180.".to_string());
+        }
+        if location.timezone.parse::<chrono_tz::Tz>().is_err() {
+            return Err(format!("Unknown time zone '{}'.", location.timezone));
+        }
+        Ok(())
+    }
 }
 
 /// The minimum number of bookings for a new paid session that does not give one
@@ -251,6 +307,12 @@ impl NewSession {
                 }
             }
         }
+        if let Some(location) = &self.location {
+            if self.location_id.is_some() {
+                return Err("Give either location_id or location, not both.".to_string());
+            }
+            location.validate()?;
+        }
         if let Some(location_id) = self.location_id {
             let exists: bool = query_scalar("SELECT EXISTS (SELECT 1 FROM location WHERE id = $1)")
                 .bind(location_id)
@@ -273,18 +335,36 @@ impl NewSession {
     }
 }
 
-/// Inserts a NewSession (bound by bind_new_session), copying the details of
-/// its location from the location table
+/// Inserts a NewSession (bound by bind_new_session). The location's details
+/// are copied from the location table entry given by location_id ($10), or
+/// else taken from location ($11 to $16): a validated NewSession never has
+/// both, so COALESCE picks whichever there is.
 const INSERT_SESSION_SQL: &str = "INSERT INTO session (datetime, duration_mins, session_type, trainer, max_booking_count, notes, cost, booking_deadline_mins, min_booking_count,
         location, location_name, location_address, location_url, location_latitude, location_longitude, location_timezone)
-    SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, l.id, l.name, l.address, l.url, l.latitude, l.longitude, l.timezone
+    SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9,
+        l.id, COALESCE(l.name, $11), COALESCE(l.address, $12), COALESCE(l.url, $13),
+        COALESCE(l.latitude, $14), COALESCE(l.longitude, $15), COALESCE(l.timezone, $16)
     FROM (VALUES (1)) AS one LEFT JOIN location AS l ON l.id = $10
     RETURNING id";
+
+/// The custom location's columns, in the order INSERT_SESSION_SQL and
+/// update_session take them, all null if there is none
+type CustomLocationColumns = (Option<String>, Option<String>, Option<String>, Option<f64>, Option<f64>, Option<String>);
+
+impl NewSession {
+    fn custom_location_columns(&self) -> CustomLocationColumns {
+        match self.location.as_ref().map(NewSessionLocation::normalized) {
+            Some(l) => (Some(l.name), l.address, l.url, Some(l.latitude), Some(l.longitude), Some(l.timezone)),
+            None => (None, None, None, None, None, None),
+        }
+    }
+}
 
 fn bind_new_session<'q, O>(
     query: sqlx::query::QueryScalar<'q, Postgres, O, sqlx::postgres::PgArguments>,
     new_session: &'q NewSession
 ) -> sqlx::query::QueryScalar<'q, Postgres, O, sqlx::postgres::PgArguments> {
+    let custom = new_session.custom_location_columns();
     query
         .bind(&new_session.datetime)
         .bind(&new_session.duration_mins)
@@ -296,6 +376,7 @@ fn bind_new_session<'q, O>(
         .bind(&new_session.booking_deadline_mins)
         .bind(new_session.min_bookings_or_default())
         .bind(&new_session.location_id)
+        .bind(custom.0).bind(custom.1).bind(custom.2).bind(custom.3).bind(custom.4).bind(custom.5)
 }
 
 /// The longest period anyone but an admin can list sessions for at once
@@ -591,10 +672,24 @@ async fn update_session(
     qb.push(", session_type = ");
     qb.push_bind(new_session.session_type_id);
 
-    // Copies the location's current details; with no location_id the
-    // sub-select finds no row and they are all set to null
+    // Copies the details of the location table entry, or else takes the
+    // custom location's (as INSERT_SESSION_SQL does); with neither they are
+    // all set to null
+    let custom = new_session.custom_location_columns();
     qb.push(", (location, location_name, location_address, location_url, location_latitude, location_longitude, location_timezone) = \
-        (SELECT id, name, address, url, latitude, longitude, timezone FROM location WHERE id = ");
+        (SELECT l.id, COALESCE(l.name, ");
+    qb.push_bind(custom.0);
+    qb.push("), COALESCE(l.address, ");
+    qb.push_bind(custom.1);
+    qb.push("), COALESCE(l.url, ");
+    qb.push_bind(custom.2);
+    qb.push("), COALESCE(l.latitude, ");
+    qb.push_bind(custom.3);
+    qb.push("), COALESCE(l.longitude, ");
+    qb.push_bind(custom.4);
+    qb.push("), COALESCE(l.timezone, ");
+    qb.push_bind(custom.5);
+    qb.push(") FROM (VALUES (1)) AS one LEFT JOIN location AS l ON l.id = ");
     qb.push_bind(new_session.location_id);
     qb.push(")");
 
@@ -677,7 +772,7 @@ mod tests {
     use rocket::serde::json::{serde_json, Json};
     use rocket::State;
     use sqlx::{query, query_as, query_scalar, AssertSqlSafe, PgPool, Postgres};
-    use crate::{loginsession::{LoginSession, Roles}, sessions::{create_session, create_sessions_batch, delete_session, get_session, list_sessions, update_session, NewSession, SessionLocation, DEFAULT_MIN_BOOKINGS_FREE, DEFAULT_MIN_BOOKINGS_PAID}, users::UserLoginRecord};
+    use crate::{loginsession::{LoginSession, Roles}, sessions::{create_session, create_sessions_batch, delete_session, get_session, list_sessions, update_session, NewSession, NewSessionLocation, SessionLocation, DEFAULT_MIN_BOOKINGS_FREE, DEFAULT_MIN_BOOKINGS_PAID}, users::UserLoginRecord};
 
     #[sqlx::test(fixtures("../schema.sql"))]
     async fn browse_sessions_not_logged_in(pool: PgPool) {
@@ -1068,6 +1163,91 @@ mod tests {
         assert_eq!(Status::BadRequest, err.0);
     }
 
+    #[sqlx::test(fixtures("../schema.sql", "fixtures/users.sql"))]
+    async fn session_at_custom_location(pool: PgPool) {
+        let trainer = UserLoginRecord::load_by_email(&pool, "user1@example.com").await.unwrap().unwrap();
+        let login = || create_login(trainer.id, &trainer.name, "admin");
+        let location_of = |id: i64| {
+            let pool = pool.clone();
+            async move { get_session(State::from(&pool), None, id, false).await.unwrap().0.location }
+        };
+        let last_id = || {
+            let pool = pool.clone();
+            async move { query_scalar::<_, i64>("SELECT MAX(id) FROM session").fetch_one(&pool).await.unwrap() }
+        };
+        let oak_hill: i32 = query_scalar("SELECT id FROM location WHERE name = 'Oak Hill Park'").fetch_one(&pool).await.unwrap();
+        let gardens = NewSessionLocation {
+            name: " Piccadilly Gardens ".to_string(),
+            address: Some("Piccadilly Gardens, Manchester, United Kingdom".to_string()),
+            url: Some("  ".to_string()),
+            latitude: 53.4809,
+            longitude: -2.2369,
+            timezone: "Europe/London".to_string(),
+        };
+        let at = |datetime: &str, location_id: Option<i32>, location: Option<NewSessionLocation>| NewSession {
+            location_id, location, ..new_session_row(datetime, 1, Some(trainer.id))
+        };
+        let gardens_location = SessionLocation {
+            id: None,
+            name: "Piccadilly Gardens".to_string(),
+            address: "Piccadilly Gardens, Manchester, United Kingdom".to_string(),
+            url: None,
+            latitude: Some(53.4809),
+            longitude: Some(-2.2369),
+            timezone: "Europe/London".to_string(),
+        };
+
+        // Created there, with text trimmed and a blank link left out
+        create_session(State::from(&pool), login(), Json(at("2025-06-01T08:00:00Z", None, Some(gardens.clone())))).await.unwrap();
+        let id = last_id().await;
+        assert_eq!(Some(gardens_location.clone()), location_of(id).await);
+
+        // Moved to a location in the table, and back, by updates
+        update_session(State::from(&pool), login(), id, Json(at("2025-06-01T08:00:00Z", Some(oak_hill), None))).await.unwrap();
+        assert_eq!(Some((Some(oak_hill), "Oak Hill Park".to_string())), location_of(id).await.map(|l| (l.id, l.name)));
+        let elsewhere = NewSessionLocation { name: "Dublin".to_string(), address: None, url: Some("https://example.org/dublin".to_string()),
+            latitude: 53.3498, longitude: -6.2603, timezone: "Europe/Dublin".to_string() };
+        update_session(State::from(&pool), login(), id, Json(at("2025-06-01T08:00:00Z", None, Some(elsewhere)))).await.unwrap();
+        assert_eq!(Some(SessionLocation { id: None, name: "Dublin".to_string(), address: "".to_string(), url: Some("https://example.org/dublin".to_string()),
+            latitude: Some(53.3498), longitude: Some(-6.2603), timezone: "Europe/Dublin".to_string() }), location_of(id).await);
+
+        // And in a batch, alongside one at a location in the table
+        create_sessions_batch(State::from(&pool), login(), Json(vec![
+            at("2025-06-02T08:00:00Z", None, Some(gardens.clone())),
+            at("2025-06-02T09:00:00Z", Some(oak_hill), None),
+        ])).await.unwrap();
+        let last = last_id().await;
+        assert_eq!(Some(gardens_location), location_of(last - 1).await);
+        assert_eq!(Some(Some(oak_hill)), location_of(last).await.map(|l| l.id));
+
+        // Refused
+        for (location_id, location, message) in [
+            (Some(oak_hill), Some(gardens.clone()), "Give either location_id or location, not both."),
+            (None, Some(NewSessionLocation { name: "  ".to_string(), ..gardens.clone() }), "The location's name must have 1 to 255 characters."),
+            (None, Some(NewSessionLocation { name: "x".repeat(256), ..gardens.clone() }), "The location's name must have 1 to 255 characters."),
+            (None, Some(NewSessionLocation { address: Some("x".repeat(1024)), ..gardens.clone() }), "The location's address must have at most 1023 characters."),
+            (None, Some(NewSessionLocation { url: Some("javascript:alert(1)".to_string()), ..gardens.clone() }),
+                "The location's link must be a web address starting http:// or https://, not 'javascript:alert(1)'."),
+            (None, Some(NewSessionLocation { latitude: 90.5, ..gardens.clone() }), "The location's latitude must be from -90 to 90, and its longitude from -180 to 180."),
+            (None, Some(NewSessionLocation { longitude: f64::NAN, ..gardens.clone() }), "The location's latitude must be from -90 to 90, and its longitude from -180 to 180."),
+            (None, Some(NewSessionLocation { timezone: "Europe/Nowhere".to_string(), ..gardens.clone() }), "Unknown time zone 'Europe/Nowhere'."),
+        ] {
+            let err = create_session(State::from(&pool), login(), Json(at("2025-06-03T08:00:00Z", location_id, location))).await.unwrap_err();
+            assert_eq!((Status::BadRequest, message.to_string()), (err.0, err.1.message));
+        }
+        assert_eq!(last, last_id().await);
+    }
+
+    #[test]
+    fn custom_location_in_request() {
+        let json = r#"{"datetime": "2025-06-01T08:00:00Z", "duration_mins": 60, "session_type_id": 1, "location_id": null,
+            "location": {"name": "Piccadilly Gardens", "latitude": 53.4809, "longitude": -2.2369, "timezone": "Europe/London"},
+            "trainer_id": null, "max_bookings": null, "notes": null, "cost": 1, "booking_deadline_mins": 0}"#;
+        let parsed: NewSession = rocket::serde::json::serde_json::from_str(json).unwrap();
+        let location = parsed.location.unwrap();
+        assert_eq!(("Piccadilly Gardens", None, None), (location.name.as_str(), location.address, location.url));
+    }
+
     #[sqlx::test(fixtures("../schema.sql", "fixtures/users.sql", "fixtures/sessions.sql"))]
     async fn session_location_constraints(pool: PgPool) {
         let session_id: i64 = query_scalar("SELECT id FROM session").fetch_one(&pool).await.unwrap();
@@ -1099,6 +1279,7 @@ mod tests {
             duration_mins: 60,
             session_type_id,
             location_id: None,
+            location: None,
             trainer_id,
             max_bookings: None,
             min_bookings: None,

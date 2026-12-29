@@ -80,9 +80,10 @@
           </div>
           <div class="col">
             <label for="editSessionLocation" class="form-label">Location</label>
-            <select id="editSessionLocation" v-model="form.location_id" class="form-control" required>
+            <select id="editSessionLocation" v-model="form.location" class="form-control" required>
               <option v-for="location in locations" :key="location.id" :value="location.id">{{ location.name }}</option>
-              <option :value="null">None/Other</option>
+              <option value="other">Somewhere else&hellip;</option>
+              <option value="none">None</option>
             </select>
           </div>
           <div class="col">
@@ -95,6 +96,11 @@
             </div>
             <div v-if="deadlineText" class="text-secondary"><i class="bi bi-info-circle"></i> Deadline to book is {{ deadlineText }}</div>
           </div>
+        </div>
+
+        <!-- Somewhere not in the location list -->
+        <div v-if="form.location === 'other'" class="mb-2">
+          <LocationPicker v-model="customLocation" id-prefix="editSessionCustomLocation" :center="pickerCenter" />
         </div>
 
         <div class="mb-2">
@@ -124,6 +130,10 @@ import {
   createSession, getSession, listLocations, listSessionTypes, listUsers, updateSession,
   type LocationPreset, type NewSession, type Session, type SessionType, type UserSummary
 } from '@pfnext/shared'
+import LocationPicker from '@/components/LocationPicker.vue'
+import {
+  emptyPickedLocation, pickedFrom, pickedLocationError, positionOf, toNewSessionLocation, type PickedLocation
+} from '@/components/locationPicker'
 import { useQueryState } from '@/composables/useQueryState'
 import { useReturnPath } from '@/composables/useReturnPath'
 import { tryApi } from '@/stores/apiError'
@@ -145,7 +155,8 @@ const form = reactive({
   duration_mins: null as number | null,
   session_type_id: null as number | null,
   trainer_id: null as number | null,
-  location_id: null as number | null,
+  // A location from the list by id, somewhere else (customLocation), or none
+  location: 'none' as number | 'other' | 'none',
   cost: null as number | null,
   max_bookings_enabled: false,
   max_bookings: null as number | null,
@@ -161,6 +172,21 @@ const minBookingsFollowCost = ref(true)
 const sessionTypes = ref<SessionType[]>([])
 const trainers = ref<UserSummary[]>([])
 const locations = ref<LocationPreset[]>([])
+const customLocation = ref<PickedLocation>(emptyPickedLocation())
+// The listed location last chosen, where the map looks for somewhere else
+const lastListedLocation = ref<number | null>(null)
+
+watch(() => form.location, (location) => {
+  if (typeof location === 'number') {
+    lastListedLocation.value = location
+  }
+})
+
+const pickerCenter = computed(() => {
+  const listed = locations.value.find((l) => l.id === lastListedLocation.value && positionOf(l))
+    ?? locations.value.find((l) => positionOf(l))
+  return listed ? positionOf(listed) : null
+})
 
 const selectedType = computed(() => sessionTypes.value.find((t) => t.id === form.session_type_id) ?? null)
 
@@ -190,7 +216,8 @@ const errors = computed(() => ({
   max_bookings:
     !form.max_bookings_enabled || isNonNegative(form.max_bookings) ? null : 'Max bookings must be a non-negative number if enabled',
   min_bookings: minBookingsError(),
-  cost: isNonNegative(form.cost) ? null : 'Cost must be a non-negative number'
+  cost: isNonNegative(form.cost) ? null : 'Cost must be a non-negative number',
+  location: form.location === 'other' ? pickedLocationError(customLocation.value) : null
 }))
 
 const ready = computed(() => Object.values(errors.value).every((error) => error === null))
@@ -228,7 +255,16 @@ function fillFrom(session: Session, keepId: boolean) {
   form.duration_mins = session.duration_mins
   form.session_type_id = session.session_type.id
   form.trainer_id = session.trainer?.id ?? null
-  form.location_id = session.location?.id ?? null
+  const location = session.location
+  if (location === null) {
+    form.location = 'none'
+  } else if (location.id !== null && locations.value.some((l) => l.id === location.id)) {
+    form.location = location.id
+  } else {
+    // Somewhere else, or a listed location since removed from the list
+    form.location = 'other'
+  }
+  customLocation.value = form.location === 'other' ? pickedFrom(location!) : emptyPickedLocation()
   form.cost = session.cost
   form.max_bookings_enabled = session.max_booking_count !== null
   form.max_bookings = session.max_booking_count
@@ -267,7 +303,8 @@ function toRequest(): NewSession {
     datetime: new Date(form.date + ' ' + form.time).toISOString(),
     duration_mins: form.duration_mins ?? 0,
     session_type_id: form.session_type_id ?? 0,
-    location_id: form.location_id,
+    location_id: typeof form.location === 'number' ? form.location : null,
+    ...(form.location === 'other' ? { location: toNewSessionLocation(customLocation.value) } : {}),
     trainer_id: form.trainer_id,
     cost: form.cost ?? 0,
     max_bookings: form.max_bookings_enabled ? form.max_bookings : null,
@@ -316,7 +353,7 @@ async function loadReferenceData() {
   locations.value = locationList ?? []
 }
 
-watch(form, () => {
+watch([form, customLocation], () => {
   outcome.value = null
 })
 

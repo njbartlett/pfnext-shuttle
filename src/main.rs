@@ -39,6 +39,7 @@ mod min_bookings_job;
 mod mock_chrono;
 mod notifications;
 mod password_hashing;
+mod places;
 mod polls;
 mod s3;
 mod sessions;
@@ -146,10 +147,13 @@ async fn build_rocket() -> Rocket<Build> {
         polls::routes(),
         blog::api_routes(),
         weather::routes(),
+        places::routes(),
     ].into_iter().flatten().collect::<Vec<Route>>();
 
     // WEATHER_FAKE=true makes up forecasts rather than asking MET Norway
     let weather = weather::Weather::new(&config, env::var("WEATHER_FAKE").is_ok_and(|v| v == "true"));
+    // PLACES_FAKE=true makes up places rather than asking OpenStreetMap's Nominatim
+    let places = places::Places::new(&config, env::var("PLACES_FAKE").is_ok_and(|v| v == "true"));
 
     // Configure Rocket
     rocket::custom(common::rocket_figment())
@@ -159,6 +163,7 @@ async fn build_rocket() -> Rocket<Build> {
         .manage(s3_store)
         .manage(geoip::GeoIp::new())
         .manage(weather)
+        .manage(places)
         .attach(cors)
         // Logs requests whose login session could not be authenticated
         .attach(unauthorized_log::UnauthorizedLogger)

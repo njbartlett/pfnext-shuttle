@@ -30,7 +30,7 @@
           </li>
           <li v-if="session.location" class="list-group-item bg-transparent d-flex align-items-center">
             <span>
-              <LocationName :location="session.location" :muted="past" icon full />
+              <LocationName :location="session.location" :muted="past" icon full map-link />
               <span v-if="session.location.address && session.location.address !== session.location.name" class="d-block form-text">{{ session.location.address }}</span>
             </span>
             <WeatherIndicator :period="forecasts.periodFor(session)" class="ms-auto ps-2" />

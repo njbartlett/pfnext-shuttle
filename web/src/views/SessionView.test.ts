@@ -64,6 +64,25 @@ describe('SessionView', () => {
     expect(document.title).toContain('HIIT, Thu, 5 June 2025')
   })
 
+  it('links the location to its map on OpenStreetMap', async () => {
+    await mountSession()
+
+    const link = wrapper.find('a[title="View on OpenStreetMap"]')
+    expect(link.text()).toBe('Oak Hill Park')
+    expect(link.attributes('href')).toBe('https://www.openstreetmap.org/?mlat=51.63840&mlon=-0.15610#map=17/51.63840/-0.15610')
+    expect(link.attributes('target')).toBe('_blank')
+  })
+
+  it('links a location without coordinates to its own page, if it has one', async () => {
+    const location = { ...makeSession().location!, latitude: null, longitude: null, url: 'https://example.org/park' }
+    vi.mocked(getSession).mockResolvedValue(makeSession({ location }))
+    await mountSession()
+
+    expect(wrapper.find('a[title="View on OpenStreetMap"]').exists()).toBe(false)
+    const link = wrapper.findAll('a').find((a) => a.text() === 'Oak Hill Park')!
+    expect([link.attributes('href'), link.attributes('target')]).toEqual(['https://example.org/park', undefined])
+  })
+
   it('links back to the sessions on the day of the session', async () => {
     await mountSession()
     const back = wrapper.findAll('a').find((a) => a.text().includes('All Sessions'))!

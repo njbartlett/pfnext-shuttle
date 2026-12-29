@@ -110,11 +110,36 @@ export interface Session {
   booking_deadline: string
 }
 
+// Where a session is held when it is not in the location table, as sent to
+// save it. The server copies a location_id's details itself.
+export interface NewSessionLocation {
+  name: string
+  address: string | null
+  url: string | null
+  latitude: number
+  longitude: number
+  // IANA time zone name, e.g. "Europe/London"
+  timezone: string
+}
+
+// A place found by searching for it, or at a point on the map (src/places.rs)
+export interface Place {
+  // A short name, e.g. "Trent Park"
+  name: string
+  // The full name, from the place out to the country
+  address: string
+  latitude: number
+  longitude: number
+}
+
 export interface NewSession {
   datetime: string
   duration_mins: number
   session_type_id: number
+  /** A location in the location table; give this or location, not both */
   location_id: number | null
+  /** Somewhere not in the location table */
+  location?: NewSessionLocation
   trainer_id: number | null
   max_bookings: number | null
   /** Left out, a new session gets the default minimum for its cost (3 if paid, 0 if free) and an updated one keeps its own */

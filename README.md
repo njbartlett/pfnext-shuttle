@@ -55,6 +55,7 @@ The repository is called `pfnext-shuttle` because the project started on
 | `polls.rs` | Polls and votes |
 | `blog.rs` | Blog posts API, post pages with Open Graph tags, image uploads |
 | `weather.rs` | `GET /api/sessions/<id>/forecast`: MET Norway forecasts for where a session is held, from the coordinates it keeps, cached in memory only. `GET /api/locations/<id>/forecast` gives the same for a location in the table, for older clients |
+| `places.rs` | `GET /api/places/search` and `/api/places/reverse`: finding places by name or at a point on the map, for admins and trainers choosing where a session is held, from OpenStreetMap's Nominatim. At most one request a second for the whole site, cached in memory for a day |
 | `notifications.rs` | Sending email over SMTP. Email bodies are the `src/*_email.txt` templates |
 | `transaction_log.rs`, `unauthorized_log.rs` | Audit and security logging |
 | `backup.rs` | `GET /api/backup`, a JSON dump of the core tables (admin only) |
@@ -113,6 +114,7 @@ Settings come from two places:
    | `ROCKET_ADDRESS`, `ROCKET_PORT` | Where the server listens. The default is `127.0.0.1:8000` |
    | `RUST_LOG` | Log level, e.g. `info` |
    | `WEATHER_FAKE` | `true` serves made-up weather forecasts instead of fetching them from MET Norway. Use it for local development; the end-to-end tests always do |
+   | `PLACES_FAKE` | `true` serves made-up places instead of asking OpenStreetMap's Nominatim. The end-to-end tests always do; local development can use the real service, within its one-request-a-second limit |
 
    Ask an existing maintainer for working development values. Never commit
    real secrets.
